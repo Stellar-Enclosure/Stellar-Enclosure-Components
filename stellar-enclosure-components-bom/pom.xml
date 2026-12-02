@@ -51,6 +51,7 @@
 
     <properties>
         <maven.deploy.skip>false</maven.deploy.skip>
+        <stellar-enclosure.outbox.version>0.0.2-SNAPSHOT</stellar-enclosure.outbox.version>
         <commons.lang3.version>3.20.0</commons.lang3.version>
         <redisson.version>4.8.0</redisson.version>
         <spring-statemachine.version>4.0.2</spring-statemachine.version>
@@ -156,7 +157,7 @@
             <dependency>
                 <groupId>top.egon</groupId>
                 <artifactId>stellar-enclosure-component-transactional-outbox-starter</artifactId>
-                <version>${project.version}</version>
+                <version>${stellar-enclosure.outbox.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.springframework.statemachine</groupId>
