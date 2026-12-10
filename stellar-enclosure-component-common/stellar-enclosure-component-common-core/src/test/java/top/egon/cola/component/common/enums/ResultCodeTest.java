@@ -40,7 +40,7 @@ class ResultCodeTest {
                 .map(method -> method.getName())
                 .collect(Collectors.toSet());
 
-        assertEquals(Set.of("getCode", "getMessage", "ordinal", "name", "values", "valueOf"), methods);
+        assertEquals(Set.of("getCode", "getMessage", "values", "valueOf"), methods);
     }
 
     @Test

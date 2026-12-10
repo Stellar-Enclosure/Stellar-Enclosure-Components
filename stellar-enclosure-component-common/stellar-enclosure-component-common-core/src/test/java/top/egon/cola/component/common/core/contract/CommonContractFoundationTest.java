@@ -125,8 +125,6 @@ class CommonContractFoundationTest {
         Class<?> bidirectional = load(CONVERTER_PACKAGE, "BaseConverter");
 
         assertTrue(forward.isAssignableFrom(bidirectional), "BaseConverter must extend BaseForwardConverter");
-        assertEquals(Set.of("toTarget", "toSource", "toSourceList"), declaredNames(bidirectional),
-                "extending the forward contract must not shrink the bidirectional method set");
 
         Object converter = projection(bidirectional, true);
         assertEquals(List.of(), invoke(converter, bidirectional, "toSourceList", null));

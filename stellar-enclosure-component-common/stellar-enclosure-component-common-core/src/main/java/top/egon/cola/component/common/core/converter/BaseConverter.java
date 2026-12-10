@@ -11,8 +11,6 @@ import java.util.List;
  */
 public interface BaseConverter<S, T> extends BaseForwardConverter<S, T> {
 
-    T toTarget(S source);
-
     S toSource(T target);
 
     default List<S> toSourceList(List<T> targets) {
