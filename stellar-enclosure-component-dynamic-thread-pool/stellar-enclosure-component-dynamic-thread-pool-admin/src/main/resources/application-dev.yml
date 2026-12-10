@@ -26,6 +26,7 @@ egon:
             host: 127.0.0.1
             port: 6379
             password: ${EGON_COLA_DTP_REDIS_PASSWORD:}
+            database: 0
             pool-size: 10
             min-idle-size: 5
             idle-timeout: 30000

@@ -1,11 +1,9 @@
 package top.egon.cola.component.dtp.admin.trigger;
 
 import jakarta.validation.ConstraintViolationException;
-import jakarta.validation.Validator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.context.annotation.Bean;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -14,12 +12,6 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import top.egon.cola.component.common.core.validation.ValidationUtils;
 import top.egon.cola.component.dtp.admin.trigger.converter.ResizeExecutorConverter;
 import lombok.extern.slf4j.Slf4j;
-import org.redisson.api.RBucket;
-import org.redisson.api.RKeys;
-import org.redisson.api.RList;
-import org.redisson.api.RSet;
-import org.redisson.api.RTopic;
-import org.redisson.api.RedissonClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -31,18 +23,18 @@ import top.egon.cola.component.common.trace.TraceContext;
 import top.egon.cola.component.dtp.domain.model.entity.ExecutorSnapshot;
 import top.egon.cola.component.dtp.domain.model.entity.ExecutorUpdateCommand;
 import top.egon.cola.component.dtp.domain.model.valobj.ExecutorKind;
+import top.egon.cola.component.dtp.registry.IRegistry;
 import top.egon.cola.component.dtp.registry.model.DtpAuditEvent;
 import top.egon.cola.component.dtp.registry.model.DtpConfigChangeMessage;
-import top.egon.cola.component.dtp.registry.model.DtpRedisKeys;
 import top.egon.cola.component.dtp.admin.trigger.model.ResizeExecutorRequest;
 import top.egon.cola.component.dtp.admin.trigger.model.VirtualLimitRequest;
 import top.egon.cola.component.dtp.admin.types.Response;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * @ClassName: DynamicThreadPoolController
@@ -57,8 +49,11 @@ import java.util.UUID;
 @RequestMapping("/api/v1/dtp")
 public class DynamicThreadPoolController {
 
-    @Qualifier("redissonClient")
-    public final RedissonClient redissonClient;
+    private static final Pattern SAFE_IDENTIFIER = Pattern.compile("^[A-Za-z0-9._@/-]{1,128}$");
+    private static final Pattern EVENT_DATE_PATTERN = Pattern.compile("^\\d{8}$");
+
+    @Qualifier("dtpAdminRegistry")
+    private final IRegistry registry;
 
     @Qualifier("resizeExecutorConverter")
     private final ResizeExecutorConverter resizeExecutorConverter;
@@ -66,59 +61,58 @@ public class DynamicThreadPoolController {
     @Qualifier("dtpAdminValidationUtils")
     private final ValidationUtils validation;
 
-    @Bean("dtpAdminValidationUtils")
-    public static ValidationUtils dtpAdminValidationUtils(Validator validator) {
-        return new ValidationUtils(validator);
-    }
-
+    @Operation(operationId = "queryDtpApps", summary = "List registered applications", tags = "Dynamic thread pool")
     @GetMapping("/apps")
     public Response<Set<String>> queryApps() {
         try {
-            RSet<String> apps = redissonClient.getSet(DtpRedisKeys.apps());
-            return Response.success(apps.readAll());
+            return Response.success(registry.queryApps());
         } catch (Exception e) {
             log.error("查询动态线程池应用列表异常", e);
             return Response.fail(Response.Code.UN_ERROR.getMessage());
         }
     }
 
+    @Operation(operationId = "queryDtpInstances", summary = "List registered instances for an application", tags = "Dynamic thread pool")
     @GetMapping("/apps/{appName}/instances")
     public Response<Set<String>> queryInstances(@PathVariable String appName) {
+        String error = validateIdentifier("appName", appName);
+        if (error != null) {
+            return Response.error(error);
+        }
         try {
-            RSet<String> instances = redissonClient.getSet(DtpRedisKeys.instances(appName));
-            return Response.success(instances.readAll());
+            return Response.success(registry.queryInstances(appName));
         } catch (Exception e) {
             log.error("查询动态线程池实例列表异常 {}", appName, e);
             return Response.fail(Response.Code.UN_ERROR.getMessage());
         }
     }
 
+    @Operation(operationId = "queryDtpExecutors", summary = "List executor snapshots for an instance", tags = "Dynamic thread pool")
     @GetMapping("/apps/{appName}/instances/{instanceId}/executors")
     public Response<List<ExecutorSnapshot>> queryExecutors(@PathVariable String appName, @PathVariable String instanceId) {
+        String error = validateIdentifiers(appName, instanceId, null);
+        if (error != null) {
+            return Response.error(error);
+        }
         try {
-            List<ExecutorSnapshot> snapshots = new ArrayList<>();
-            RKeys keys = redissonClient.getKeys();
-            for (String key : keys.getKeysByPattern(DtpRedisKeys.snapshot(appName, instanceId, "*"))) {
-                RBucket<ExecutorSnapshot> bucket = redissonClient.getBucket(key);
-                ExecutorSnapshot snapshot = bucket.get();
-                if (snapshot != null) {
-                    snapshots.add(snapshot);
-                }
-            }
-            return Response.success(snapshots);
+            return Response.success(registry.querySnapshots(appName, instanceId));
         } catch (Exception e) {
             log.error("查询动态线程池执行器列表异常 {} {}", appName, instanceId, e);
             return Response.fail(Response.Code.UN_ERROR.getMessage());
         }
     }
 
+    @Operation(operationId = "queryDtpExecutor", summary = "Query a single executor snapshot", tags = "Dynamic thread pool")
     @GetMapping("/apps/{appName}/instances/{instanceId}/executors/{executorName}")
     public Response<ExecutorSnapshot> queryExecutor(@PathVariable String appName,
                                                     @PathVariable String instanceId,
                                                     @PathVariable String executorName) {
+        String error = validateIdentifiers(appName, instanceId, executorName);
+        if (error != null) {
+            return Response.error(error);
+        }
         try {
-            RBucket<ExecutorSnapshot> bucket = redissonClient.getBucket(DtpRedisKeys.snapshot(appName, instanceId, executorName));
-            return Response.success(bucket.get());
+            return Response.success(registry.querySnapshot(appName, instanceId, executorName));
         } catch (Exception e) {
             log.error("查询动态线程池执行器快照异常 {} {} {}", appName, instanceId, executorName, e);
             return Response.fail(Response.Code.UN_ERROR.getMessage());
@@ -135,6 +129,10 @@ public class DynamicThreadPoolController {
                                             @PathVariable String instanceId,
                                             @PathVariable String executorName,
                                             @RequestBody ResizeExecutorRequest request) {
+        String idError = validateIdentifiers(appName, instanceId, executorName);
+        if (idError != null) {
+            return Response.<Boolean>error(idError).setDataValue(false);
+        }
         String error = validateResizeRequest(request);
         if (error != null) {
             return Response.<Boolean>error(error).setDataValue(false);
@@ -145,7 +143,11 @@ public class DynamicThreadPoolController {
                     executorKind, request.getOperator());
             ExecutorUpdateCommand command = resizeExecutorConverter.toCommand(request, appName, instanceId, executorName);
             message.setPayload(command);
-            redissonClient.getTopic(DtpRedisKeys.changeTopic(appName)).publish(message);
+            long subscribers = registry.publishConfigChangeWithResult(message);
+            if (subscribers == 0) {
+                log.warn("动态线程池容量调整消息已发布，但当前无在线订阅实例 app={} instance={} executor={}",
+                        appName, instanceId, executorName);
+            }
             return Response.success(true);
         } catch (Exception e) {
             log.error("发布动态线程池容量调整消息异常 {} {} {} {}", appName, instanceId, executorName, request, e);
@@ -153,11 +155,18 @@ public class DynamicThreadPoolController {
         }
     }
 
+    @Operation(operationId = "updateDtpVirtualLimit", summary = "Publish virtual thread concurrency limit update",
+            description = "Success confirms Redis publication only. Confirm application through existing snapshots and audit events.",
+            tags = "Dynamic thread pool")
     @PostMapping("/apps/{appName}/instances/{instanceId}/executors/{executorName}/virtual-limit")
     public Response<Boolean> updateVirtualLimit(@PathVariable String appName,
                                                 @PathVariable String instanceId,
                                                 @PathVariable String executorName,
                                                 @RequestBody VirtualLimitRequest request) {
+        String idError = validateIdentifiers(appName, instanceId, executorName);
+        if (idError != null) {
+            return Response.<Boolean>error(idError).setDataValue(false);
+        }
         String error = validateVirtualLimitRequest(request);
         if (error != null) {
             return Response.<Boolean>error(error).setDataValue(false);
@@ -169,7 +178,11 @@ public class DynamicThreadPoolController {
                     ExecutorKind.VIRTUAL_THREAD_PER_TASK, request.getOperator());
             command.setConcurrencyLimit(request.getConcurrencyLimit());
             message.setPayload(command);
-            redissonClient.getTopic(DtpRedisKeys.changeTopic(appName)).publish(message);
+            long subscribers = registry.publishConfigChangeWithResult(message);
+            if (subscribers == 0) {
+                log.warn("动态线程池虚拟线程并发限制调整消息已发布，但当前无在线订阅实例 app={} instance={} executor={}",
+                        appName, instanceId, executorName);
+            }
             return Response.success(true);
         } catch (Exception e) {
             log.error("发布动态线程池虚拟线程并发限制调整消息异常 {} {} {} {}", appName, instanceId, executorName, request, e);
@@ -177,15 +190,41 @@ public class DynamicThreadPoolController {
         }
     }
 
+    @Operation(operationId = "queryDtpEvents", summary = "Query audit events for an application on a UTC date (yyyyMMdd)", tags = "Dynamic thread pool")
     @GetMapping("/events")
     public Response<List<DtpAuditEvent>> queryEvents(@RequestParam String appName, @RequestParam String date) {
+        String appError = validateIdentifier("appName", appName);
+        if (appError != null) {
+            return Response.error(appError);
+        }
+        if (date == null || !EVENT_DATE_PATTERN.matcher(date).matches()) {
+            return Response.error("date must match yyyyMMdd (UTC)");
+        }
         try {
-            RList<DtpAuditEvent> events = redissonClient.getList(DtpRedisKeys.event(appName, date));
-            return Response.success(events.readAll());
+            return Response.success(registry.queryAuditEvents(appName, date));
         } catch (Exception e) {
             log.error("查询动态线程池审计事件异常 {} {}", appName, date, e);
             return Response.fail(Response.Code.UN_ERROR.getMessage());
         }
+    }
+
+    private String validateIdentifiers(String appName, String instanceId, String executorName) {
+        String error = validateIdentifier("appName", appName);
+        if (error != null) {
+            return error;
+        }
+        error = validateIdentifier("instanceId", instanceId);
+        if (error != null) {
+            return error;
+        }
+        return executorName == null ? null : validateIdentifier("executorName", executorName);
+    }
+
+    private String validateIdentifier(String fieldName, String value) {
+        if (value == null || !SAFE_IDENTIFIER.matcher(value).matches()) {
+            return fieldName + " contains invalid characters";
+        }
+        return null;
     }
 
     private String validateResizeRequest(ResizeExecutorRequest request) {

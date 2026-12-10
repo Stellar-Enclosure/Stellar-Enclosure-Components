@@ -11,20 +11,14 @@ import org.mapstruct.factory.Mappers;
 import top.egon.cola.component.common.core.validation.ValidationUtils;
 import top.egon.cola.component.dtp.admin.trigger.converter.ResizeExecutorConverter;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.redisson.api.RBucket;
-import org.redisson.api.RKeys;
-import org.redisson.api.RList;
-import org.redisson.api.RSet;
-import org.redisson.api.RTopic;
-import org.redisson.api.RedissonClient;
 import org.springframework.web.bind.annotation.CrossOrigin;
 import top.egon.cola.component.common.trace.TraceContext;
 import top.egon.cola.component.dtp.domain.model.entity.ExecutorSnapshot;
 import top.egon.cola.component.dtp.domain.model.entity.ExecutorUpdateCommand;
 import top.egon.cola.component.dtp.domain.model.valobj.ExecutorKind;
+import top.egon.cola.component.dtp.registry.IRegistry;
 import top.egon.cola.component.dtp.registry.model.DtpAuditEvent;
 import top.egon.cola.component.dtp.registry.model.DtpConfigChangeMessage;
-import top.egon.cola.component.dtp.registry.model.DtpRedisKeys;
 import top.egon.cola.component.dtp.admin.trigger.model.ResizeExecutorRequest;
 import top.egon.cola.component.dtp.admin.trigger.model.VirtualLimitRequest;
 import top.egon.cola.component.dtp.admin.types.Response;
@@ -38,8 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -55,22 +48,7 @@ import static org.mockito.Mockito.when;
 public class DynamicThreadPoolControllerTest {
 
     @Mock
-    private RedissonClient mockRedissonClient;
-
-    @Mock
-    private RSet<String> mockRSet;
-
-    @Mock
-    private RKeys mockRKeys;
-
-    @Mock
-    private RBucket<ExecutorSnapshot> mockRBucket;
-
-    @Mock
-    private RList<DtpAuditEvent> mockRList;
-
-    @Mock
-    private RTopic mockRTopic;
+    private IRegistry mockRegistry;
 
     @Spy
     private ResizeExecutorConverter converter = Mappers.getMapper(ResizeExecutorConverter.class);
@@ -95,8 +73,7 @@ public class DynamicThreadPoolControllerTest {
 
     @Test
     public void shouldQueryApps() {
-        when(mockRedissonClient.<String>getSet(DtpRedisKeys.apps())).thenReturn(mockRSet);
-        when(mockRSet.readAll()).thenReturn(Set.of("order-app"));
+        when(mockRegistry.queryApps()).thenReturn(Set.of("order-app"));
 
         Response<Set<String>> response = controller.queryApps();
 
@@ -106,8 +83,7 @@ public class DynamicThreadPoolControllerTest {
 
     @Test
     public void shouldQueryInstances() {
-        when(mockRedissonClient.<String>getSet(DtpRedisKeys.instances("order-app"))).thenReturn(mockRSet);
-        when(mockRSet.readAll()).thenReturn(Set.of("order-8093"));
+        when(mockRegistry.queryInstances("order-app")).thenReturn(Set.of("order-8093"));
 
         Response<Set<String>> response = controller.queryInstances("order-app");
 
@@ -119,11 +95,7 @@ public class DynamicThreadPoolControllerTest {
     public void shouldQueryExecutors() {
         ExecutorSnapshot snapshot = new ExecutorSnapshot();
         snapshot.setExecutorName("orderExecutor");
-        String snapshotKey = DtpRedisKeys.snapshot("order-app", "order-8093", "orderExecutor");
-        when(mockRedissonClient.getKeys()).thenReturn(mockRKeys);
-        when(mockRKeys.getKeysByPattern(DtpRedisKeys.snapshot("order-app", "order-8093", "*"))).thenReturn(List.of(snapshotKey));
-        when(mockRedissonClient.<ExecutorSnapshot>getBucket(snapshotKey)).thenReturn(mockRBucket);
-        when(mockRBucket.get()).thenReturn(snapshot);
+        when(mockRegistry.querySnapshots("order-app", "order-8093")).thenReturn(List.of(snapshot));
 
         Response<List<ExecutorSnapshot>> response = controller.queryExecutors("order-app", "order-8093");
 
@@ -133,11 +105,26 @@ public class DynamicThreadPoolControllerTest {
     }
 
     @Test
+    public void shouldRejectGlobWildcardsInPathVariables() {
+        Response<List<ExecutorSnapshot>> response = controller.queryExecutors("*", "order-8093");
+
+        assertEquals(Response.Code.ILLEGAL_PARAMETER.getStatus(), response.getCode());
+        verify(mockRegistry, never()).querySnapshots(any(), any());
+    }
+
+    @Test
+    public void shouldRejectInvalidEventDateFormat() {
+        Response<List<DtpAuditEvent>> response = controller.queryEvents("order-app", "2026-06-30");
+
+        assertEquals(Response.Code.ILLEGAL_PARAMETER.getStatus(), response.getCode());
+        verify(mockRegistry, never()).queryAuditEvents(any(), any());
+    }
+
+    @Test
     public void shouldQueryExecutor() {
         ExecutorSnapshot snapshot = new ExecutorSnapshot();
         snapshot.setExecutorName("orderExecutor");
-        when(mockRedissonClient.<ExecutorSnapshot>getBucket(DtpRedisKeys.snapshot("order-app", "order-8093", "orderExecutor"))).thenReturn(mockRBucket);
-        when(mockRBucket.get()).thenReturn(snapshot);
+        when(mockRegistry.querySnapshot("order-app", "order-8093", "orderExecutor")).thenReturn(snapshot);
 
         Response<ExecutorSnapshot> response = controller.queryExecutor("order-app", "order-8093", "orderExecutor");
 
@@ -155,7 +142,7 @@ public class DynamicThreadPoolControllerTest {
         request.setKeepAliveSeconds(30L);
         request.setAllowCoreThreadTimeOut(true);
         request.setOperator("admin");
-        when(mockRedissonClient.getTopic(DtpRedisKeys.changeTopic("order-app"))).thenReturn(mockRTopic);
+        when(mockRegistry.publishConfigChangeWithResult(any())).thenReturn(1L);
 
         Response<Boolean> response;
         try (TraceContext.Scope ignored = requestContext.open()) {
@@ -166,7 +153,7 @@ public class DynamicThreadPoolControllerTest {
         assertEquals(requestContext.traceId(), response.getTraceId());
         assertTrue(response.getData());
         ArgumentCaptor<DtpConfigChangeMessage> captor = ArgumentCaptor.forClass(DtpConfigChangeMessage.class);
-        verify(mockRTopic).publish(captor.capture());
+        verify(mockRegistry).publishConfigChangeWithResult(captor.capture());
         DtpConfigChangeMessage message = captor.getValue();
         assertNotNull(message.getMessageId());
         assertTraceCarrier(message, requestContext);
@@ -196,14 +183,14 @@ public class DynamicThreadPoolControllerTest {
         request.setCorePoolSize(4);
         request.setMaximumPoolSize(16);
         request.setOperator("admin");
-        when(mockRedissonClient.getTopic(DtpRedisKeys.changeTopic("order-app"))).thenReturn(mockRTopic);
+        when(mockRegistry.publishConfigChangeWithResult(any())).thenReturn(1L);
 
         Response<Boolean> response = controller.resizeExecutor("order-app", "order-8093", "taskExecutor", request);
 
         assertEquals(Response.Code.SUCCESS.getStatus(), response.getCode());
         assertTrue(response.getData());
         ArgumentCaptor<DtpConfigChangeMessage> captor = ArgumentCaptor.forClass(DtpConfigChangeMessage.class);
-        verify(mockRTopic).publish(captor.capture());
+        verify(mockRegistry).publishConfigChangeWithResult(captor.capture());
         DtpConfigChangeMessage message = captor.getValue();
         assertEquals(ExecutorKind.SPRING_THREAD_POOL_TASK_EXECUTOR, message.getExecutorKind());
         assertEquals(ExecutorKind.SPRING_THREAD_POOL_TASK_EXECUTOR, message.getPayload().getExecutorKind());
@@ -222,7 +209,7 @@ public class DynamicThreadPoolControllerTest {
         assertEquals(Response.Code.ILLEGAL_PARAMETER.getStatus(), response.getCode());
         assertFalse(response.getData());
         assertTrue(response.getInfo().contains("corePoolSize"));
-        verify(mockRedissonClient, never()).getTopic(anyString());
+        verify(mockRegistry, never()).publishConfigChangeWithResult(any());
     }
 
     @Test
@@ -238,7 +225,7 @@ public class DynamicThreadPoolControllerTest {
         assertEquals(Response.Code.ILLEGAL_PARAMETER.getStatus(), response.getCode());
         assertFalse(response.getData());
         assertTrue(response.getInfo().contains("keepAliveSeconds"));
-        verify(mockRedissonClient, never()).getTopic(anyString());
+        verify(mockRegistry, never()).publishConfigChangeWithResult(any());
     }
 
     @Test
@@ -252,7 +239,7 @@ public class DynamicThreadPoolControllerTest {
         assertEquals(Response.Code.ILLEGAL_PARAMETER.getStatus(), response.getCode());
         assertFalse(response.getData());
         assertTrue(response.getInfo().contains("executorKind"));
-        verify(mockRedissonClient, never()).getTopic(anyString());
+        verify(mockRegistry, never()).publishConfigChangeWithResult(any());
     }
 
     @Test
@@ -267,7 +254,7 @@ public class DynamicThreadPoolControllerTest {
         assertEquals(Response.Code.ILLEGAL_PARAMETER.getStatus(), response.getCode());
         assertFalse(response.getData());
         assertTrue(response.getInfo().contains("executorKind"));
-        verify(mockRedissonClient, never()).getTopic(anyString());
+        verify(mockRegistry, never()).publishConfigChangeWithResult(any());
     }
 
     @Test
@@ -282,7 +269,7 @@ public class DynamicThreadPoolControllerTest {
         assertEquals(Response.Code.ILLEGAL_PARAMETER.getStatus(), response.getCode());
         assertFalse(response.getData());
         assertTrue(response.getInfo().contains("executorKind"));
-        verify(mockRedissonClient, never()).getTopic(anyString());
+        verify(mockRegistry, never()).publishConfigChangeWithResult(any());
     }
 
     @Test
@@ -291,7 +278,7 @@ public class DynamicThreadPoolControllerTest {
         VirtualLimitRequest request = new VirtualLimitRequest();
         request.setConcurrencyLimit(200);
         request.setOperator("ops");
-        when(mockRedissonClient.getTopic(DtpRedisKeys.changeTopic("order-app"))).thenReturn(mockRTopic);
+        when(mockRegistry.publishConfigChangeWithResult(any())).thenReturn(1L);
 
         Response<Boolean> response;
         try (TraceContext.Scope ignored = requestContext.open()) {
@@ -301,7 +288,7 @@ public class DynamicThreadPoolControllerTest {
         assertEquals(Response.Code.SUCCESS.getStatus(), response.getCode());
         assertTrue(response.getData());
         ArgumentCaptor<DtpConfigChangeMessage> captor = ArgumentCaptor.forClass(DtpConfigChangeMessage.class);
-        verify(mockRTopic).publish(captor.capture());
+        verify(mockRegistry).publishConfigChangeWithResult(captor.capture());
         DtpConfigChangeMessage message = captor.getValue();
         assertEquals(ExecutorKind.VIRTUAL_THREAD_PER_TASK, message.getExecutorKind());
         assertEquals("virtualExecutor", message.getExecutorName());
@@ -323,15 +310,14 @@ public class DynamicThreadPoolControllerTest {
         assertEquals(Response.Code.ILLEGAL_PARAMETER.getStatus(), response.getCode());
         assertFalse(response.getData());
         assertTrue(response.getInfo().contains("concurrencyLimit"));
-        verify(mockRedissonClient, never()).getTopic(anyString());
+        verify(mockRegistry, never()).publishConfigChangeWithResult(any());
     }
 
     @Test
     public void shouldQueryEvents() {
         DtpAuditEvent event = new DtpAuditEvent();
         event.setAppName("order-app");
-        when(mockRedissonClient.<DtpAuditEvent>getList(DtpRedisKeys.event("order-app", "20260630"))).thenReturn(mockRList);
-        when(mockRList.readAll()).thenReturn(List.of(event));
+        when(mockRegistry.queryAuditEvents("order-app", "20260630")).thenReturn(List.of(event));
 
         Response<List<DtpAuditEvent>> response = controller.queryEvents("order-app", "20260630");
 
@@ -343,8 +329,7 @@ public class DynamicThreadPoolControllerTest {
     @Test
     public void shouldReturnTraceIdFromTraceContext() {
         TraceContext traceContext = TraceContext.root("request-controller");
-        when(mockRedissonClient.<String>getSet(DtpRedisKeys.apps())).thenReturn(mockRSet);
-        when(mockRSet.readAll()).thenReturn(Set.of("order-app"));
+        when(mockRegistry.queryApps()).thenReturn(Set.of("order-app"));
 
         Response<Set<String>> response;
         try (TraceContext.Scope ignored = traceContext.open()) {

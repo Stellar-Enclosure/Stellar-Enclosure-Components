@@ -13,7 +13,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.MockMvc;
+import top.egon.cola.component.dtp.admin.config.DtpAdminConfig;
 import top.egon.cola.component.dtp.admin.trigger.converter.ResizeExecutorConverterImpl;
+import top.egon.cola.component.dtp.config.DtpTaskContextAutoConfiguration;
 import top.egon.cola.component.dtp.config.DynamicThreadPoolAutoConfig;
 
 import static org.assertj.core.api.Assertions.*;
@@ -68,8 +70,8 @@ class DynamicThreadPoolOpenApiTest {
     }
 
     @Configuration(proxyBeanMethods = false)
-    @EnableAutoConfiguration(exclude = DynamicThreadPoolAutoConfig.class)
-    @Import({DynamicThreadPoolController.class, ResizeExecutorConverterImpl.class})
+    @EnableAutoConfiguration(exclude = {DynamicThreadPoolAutoConfig.class, DtpTaskContextAutoConfiguration.class})
+    @Import({DtpAdminConfig.class, DynamicThreadPoolController.class, ResizeExecutorConverterImpl.class})
     static class TestApplication {
         @Bean("redissonClient")
         RedissonClient redis() {

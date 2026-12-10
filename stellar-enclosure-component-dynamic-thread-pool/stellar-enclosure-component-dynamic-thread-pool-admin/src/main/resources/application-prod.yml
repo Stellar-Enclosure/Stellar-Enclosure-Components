@@ -26,6 +26,7 @@ egon:
             host: ${EGON_COLA_DTP_REDIS_HOST:127.0.0.1}
             port: ${EGON_COLA_DTP_REDIS_PORT:6379}
             password: ${EGON_COLA_DTP_REDIS_PASSWORD:}
+            database: ${EGON_COLA_DTP_REDIS_DATABASE:0}
             pool-size: ${EGON_COLA_DTP_REDIS_POOL_SIZE:10}
             min-idle-size: ${EGON_COLA_DTP_REDIS_MIN_IDLE_SIZE:5}
             idle-timeout: ${EGON_COLA_DTP_REDIS_IDLE_TIMEOUT:30000}
@@ -35,18 +36,6 @@ egon:
             ping-interval: ${EGON_COLA_DTP_REDIS_PING_INTERVAL:60000}
             keep-alive: ${EGON_COLA_DTP_REDIS_KEEP_ALIVE:true}
 
-# 线程池配置
-thread:
-  pool:
-    executor:
-      config:
-        core-pool-size: 20
-        max-pool-size: 50
-        keep-alive-time: 5000
-        block-queue-size: 5000
-        policy: CallerRunsPolicy
-
-# 日志
 logging:
   level:
     root: info

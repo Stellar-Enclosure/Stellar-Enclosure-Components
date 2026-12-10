@@ -32,8 +32,11 @@ import java.util.function.Function;
 @Slf4j
 public class DtpMeterBinder implements MeterBinder, DisposableBean {
 
+    private static final long SNAPSHOT_CACHE_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
+
     private final ManagedExecutorRegistry managedExecutorRegistry;
     private final Map<MeterRegistry, Binding> bindings = new ConcurrentHashMap<>();
+    private final Map<ManagedExecutor, CachedSnapshot> snapshotCache = new ConcurrentHashMap<>();
     private final ThreadLocal<List<Meter>> adding = new ThreadLocal<>();
 
     public DtpMeterBinder(ManagedExecutorRegistry managedExecutorRegistry) {
@@ -78,7 +81,7 @@ public class DtpMeterBinder implements MeterBinder, DisposableBean {
                 else { registerPlatformMeters(registry, executor, tags); }
                 ownGauge("dtp.executor.queue.resizable", executor, value -> value.supportsQueueResize() ? 1 : 0, tags);
                 ownGauge("dtp.executor.queue.capacity", executor, value -> {
-                    ExecutorSnapshot state = value.snapshot();
+                    ExecutorSnapshot state = cachedSnapshot(value);
                     return state == null || state.getQueueSize() == null || state.getRemainingCapacity() == null ? 0
                             : (double) state.getQueueSize() + state.getRemainingCapacity();
                 }, tags);
@@ -131,6 +134,7 @@ public class DtpMeterBinder implements MeterBinder, DisposableBean {
 
         private synchronized void remove(ManagedExecutor executor) {
             closeQuietly(timingSubscriptions.remove(executor));
+            snapshotCache.remove(executor);
             List<Meter> owned = meters.remove(executor);
             if (owned != null) { owned.forEach(registry::remove); }
         }
@@ -197,12 +201,25 @@ public class DtpMeterBinder implements MeterBinder, DisposableBean {
     }
 
     private double value(ManagedExecutor managedExecutor, Function<ExecutorSnapshot, Number> valueFunction) {
-        ExecutorSnapshot snapshot = managedExecutor.snapshot();
+        ExecutorSnapshot snapshot = cachedSnapshot(managedExecutor);
         if (snapshot == null) {
             return 0D;
         }
         return value(valueFunction.apply(snapshot));
     }
+
+    private ExecutorSnapshot cachedSnapshot(ManagedExecutor managedExecutor) {
+        long now = System.nanoTime();
+        CachedSnapshot cached = snapshotCache.get(managedExecutor);
+        if (cached != null && now - cached.capturedAtNanos < SNAPSHOT_CACHE_NANOS) {
+            return cached.snapshot;
+        }
+        ExecutorSnapshot fresh = managedExecutor.snapshot();
+        snapshotCache.put(managedExecutor, new CachedSnapshot(fresh, now));
+        return fresh;
+    }
+
+    private record CachedSnapshot(ExecutorSnapshot snapshot, long capturedAtNanos) { }
 
     private double value(Number number) {
         return number == null ? 0D : number.doubleValue();

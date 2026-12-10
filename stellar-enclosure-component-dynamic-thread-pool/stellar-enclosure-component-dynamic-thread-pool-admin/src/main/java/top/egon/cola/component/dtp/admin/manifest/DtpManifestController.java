@@ -1,5 +1,6 @@
 package top.egon.cola.component.dtp.admin.manifest;
 
+import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -13,14 +14,26 @@ import java.util.List;
 public class DtpManifestController {
 
     /** Kept in step with the reactor version; bump it together with each release. */
-    private static final String DEFAULT_MANIFEST_VERSION = "5.4.1";
+    private static final String DEFAULT_MANIFEST_VERSION = "0.0.1";
 
     @Value("${egon.cola.component.dtp.manifest.version:" + DEFAULT_MANIFEST_VERSION + "}")
     private String version = DEFAULT_MANIFEST_VERSION;
 
+    private volatile DtpComponentManifest cachedManifest;
+
+    @Operation(operationId = "getDtpManifest", summary = "Get component discovery manifest", tags = "Dynamic thread pool")
     @GetMapping("/manifest")
     public Response<DtpComponentManifest> manifest() {
-        return Response.success(DtpComponentManifest.builder()
+        DtpComponentManifest manifest = cachedManifest;
+        if (manifest == null || !version.equals(manifest.getVersion())) {
+            manifest = buildManifest();
+            cachedManifest = manifest;
+        }
+        return Response.success(manifest);
+    }
+
+    private DtpComponentManifest buildManifest() {
+        return DtpComponentManifest.builder()
                 .component("dynamic-thread-pool")
                 .name("Dynamic Thread Pool")
                 .version(version)
@@ -41,7 +54,7 @@ public class DtpManifestController {
                         permission("dtp:executors:virtual-limit", "Update virtual thread concurrency limit"),
                         permission("dtp:events:read", "View dynamic thread pool audit events")
                 ))
-                .build());
+                .build();
     }
 
     private DtpComponentManifest.Menu menu(String key, String title, String path, String permission) {

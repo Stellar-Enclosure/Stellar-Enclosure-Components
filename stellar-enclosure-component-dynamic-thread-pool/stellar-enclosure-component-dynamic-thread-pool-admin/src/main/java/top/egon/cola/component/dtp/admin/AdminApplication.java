@@ -1,19 +1,10 @@
 package top.egon.cola.component.dtp.admin;
 
-import com.fasterxml.jackson.annotation.JsonAutoDetect;
-import com.fasterxml.jackson.annotation.JsonTypeInfo;
-import com.fasterxml.jackson.annotation.PropertyAccessor;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.jsontype.impl.LaissezFaireSubTypeValidator;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import lombok.Data;
-import org.apache.commons.lang3.StringUtils;
 import org.redisson.Redisson;
 import org.redisson.api.RedissonClient;
-import org.redisson.codec.JsonJacksonCodec;
 import org.redisson.config.Config;
-import org.redisson.config.SingleServerConfig;
-import org.springframework.beans.factory.annotation.Configurable;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -21,21 +12,25 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import top.egon.cola.component.dtp.config.DtpTaskContextAutoConfiguration;
 import top.egon.cola.component.dtp.config.DynamicThreadPoolAutoConfig;
+import top.egon.cola.component.dtp.registry.redis.DtpRedisCodecFactory;
 
 @SpringBootApplication(
-        exclude = DynamicThreadPoolAutoConfig.class,
+        exclude = {
+                DynamicThreadPoolAutoConfig.class,
+                DtpTaskContextAutoConfiguration.class
+        },
         scanBasePackages = {
                 "top.egon.cola.component.dtp.admin.config",
                 "top.egon.cola.component.dtp.admin.trigger",
                 "top.egon.cola.component.dtp.admin.manifest"
         }
 )
-@Configurable
 public class AdminApplication {
 
     public static void main(String[] args) {
-        SpringApplication.run(AdminApplication.class);
+        SpringApplication.run(AdminApplication.class, args);
     }
 
     @Configuration
@@ -44,41 +39,26 @@ public class AdminApplication {
 
         @Bean("redissonClient")
         public RedissonClient redissonClient(ConfigurableApplicationContext applicationContext, RedisClientConfigProperties properties) {
-            Config config = new Config();
-
-            // 使用自定义 ObjectMapper 的 JsonJacksonCodec
-            config.setCodec(new JsonJacksonCodec(createRedisObjectMapper()));
-
-            SingleServerConfig singleServerConfig = config.useSingleServer()
-                    .setAddress("redis://" + properties.getHost() + ":" + properties.getPort())
-                    .setDatabase(properties.getDatabase())
-                    .setConnectionPoolSize(properties.getPoolSize())
-                    .setConnectionMinimumIdleSize(properties.getMinIdleSize())
-                    .setIdleConnectionTimeout(properties.getIdleTimeout())
-                    .setConnectTimeout(properties.getConnectTimeout())
-                    .setRetryAttempts(properties.getRetryAttempts())
-                    .setRetryInterval(properties.getRetryInterval())
-                    .setPingConnectionInterval(properties.getPingInterval())
-                    .setKeepAlive(properties.isKeepAlive())
-            ;
-            if (StringUtils.isNotBlank(properties.getPassword())) {
-                singleServerConfig.setPassword(properties.getPassword());
-            }
+            Config config = DtpRedisCodecFactory.createSingleServerConfig(
+                    properties.getHost(),
+                    properties.getPort(),
+                    properties.getPassword(),
+                    properties.getDatabase(),
+                    properties.getPoolSize(),
+                    properties.getMinIdleSize(),
+                    properties.getIdleTimeout(),
+                    properties.getConnectTimeout(),
+                    properties.getRetryAttempts(),
+                    properties.getRetryInterval(),
+                    properties.getPingInterval(),
+                    properties.isKeepAlive()
+            );
 
             return Redisson.create(config);
         }
 
         static ObjectMapper createRedisObjectMapper() {
-            // 创建 ObjectMapper 并配置类型信息
-            ObjectMapper objectMapper = new ObjectMapper();
-            objectMapper.registerModule(new JavaTimeModule());
-            objectMapper.activateDefaultTyping(
-                LaissezFaireSubTypeValidator.instance,
-                ObjectMapper.DefaultTyping.NON_FINAL,
-                JsonTypeInfo.As.PROPERTY
-            );
-            objectMapper.setVisibility(PropertyAccessor.ALL, JsonAutoDetect.Visibility.ANY);
-            return objectMapper;
+            return DtpRedisCodecFactory.createRedisObjectMapper();
         }
 
     }
@@ -90,11 +70,11 @@ public class AdminApplication {
         /**
          * host:ip
          */
-        private String host;
+        private String host = "127.0.0.1";
         /**
          * 端口
          */
-        private int port;
+        private int port = 6379;
         /**
          * 账密
          */

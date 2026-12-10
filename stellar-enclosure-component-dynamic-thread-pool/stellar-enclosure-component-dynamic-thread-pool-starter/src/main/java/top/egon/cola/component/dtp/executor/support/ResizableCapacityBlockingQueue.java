@@ -243,9 +243,10 @@ public final class ResizableCapacityBlockingQueue<E> extends AbstractQueue<E> im
                 }
                 lock.lock();
                 try {
-                    elements.remove(last);
+                    if (elements.remove(last)) {
+                        notFull.signal();
+                    }
                     last = null;
-                    notFull.signalAll();
                 } finally {
                     lock.unlock();
                 }
@@ -260,7 +261,7 @@ public final class ResizableCapacityBlockingQueue<E> extends AbstractQueue<E> im
 
     private E dequeue() {
         E value = elements.removeFirst().value;
-        notFull.signalAll();
+        notFull.signal();
         return value;
     }
 

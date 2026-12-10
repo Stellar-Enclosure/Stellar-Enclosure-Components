@@ -149,11 +149,18 @@ public class ThreadPoolTaskExecutorManagedExecutor extends AbstractExecutorServi
         snapshot.setResizable(true);
         snapshot.setCorePoolSize(threadPoolExecutor.getCorePoolSize());
         snapshot.setMaximumPoolSize(threadPoolExecutor.getMaximumPoolSize());
+        snapshot.setKeepAliveSeconds(threadPoolExecutor.getKeepAliveTime(TimeUnit.SECONDS));
+        snapshot.setAllowCoreThreadTimeOut(threadPoolExecutor.allowsCoreThreadTimeOut());
+        snapshot.setLargestPoolSize(threadPoolExecutor.getLargestPoolSize());
         snapshot.setActiveCount(threadPoolExecutor.getActiveCount());
         snapshot.setPoolSize(threadPoolExecutor.getPoolSize());
         snapshot.setTaskCount(threadPoolExecutor.getTaskCount());
         snapshot.setCompletedTaskCount(threadPoolExecutor.getCompletedTaskCount());
         ThreadPoolResizeSupport.queueSnapshot(queue, snapshot);
+        snapshot.setQueueResizable(supportsQueueResize());
+        if (threadPoolExecutor.getRejectedExecutionHandler() != null) {
+            snapshot.setRejectedHandlerType(threadPoolExecutor.getRejectedExecutionHandler().getClass().getSimpleName());
+        }
         if (taskObserver() != null) {
             snapshot.setSubmittedTasks(taskObserver().submittedTasks());
             snapshot.setFailedTasks(taskObserver().failedTasks());

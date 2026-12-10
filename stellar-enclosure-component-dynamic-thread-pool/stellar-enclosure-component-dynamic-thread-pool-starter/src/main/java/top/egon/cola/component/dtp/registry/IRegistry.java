@@ -6,6 +6,7 @@ import top.egon.cola.component.dtp.registry.model.DtpAuditEvent;
 import top.egon.cola.component.dtp.registry.model.DtpConfigChangeMessage;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * @ClassName: IRegistry
@@ -20,11 +21,24 @@ public interface IRegistry {
 
     void reportSnapshots(List<ExecutorSnapshot> snapshots);
 
+    default Set<String> queryApps() {
+        return Set.of();
+    }
+
+    default Set<String> queryInstances(String appName) {
+        return Set.of();
+    }
+
     List<ExecutorSnapshot> querySnapshots(String appName, String instanceId);
 
     ExecutorSnapshot querySnapshot(String appName, String instanceId, String executorName);
 
     void publishConfigChange(DtpConfigChangeMessage message);
+
+    default long publishConfigChangeWithResult(DtpConfigChangeMessage message) {
+        publishConfigChange(message);
+        return -1L;
+    }
 
     void recordAuditEvent(DtpAuditEvent event);
 

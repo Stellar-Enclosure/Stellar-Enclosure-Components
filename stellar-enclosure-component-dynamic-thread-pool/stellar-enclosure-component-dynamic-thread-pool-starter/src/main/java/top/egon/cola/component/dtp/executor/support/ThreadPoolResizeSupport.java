@@ -109,9 +109,14 @@ public final class ThreadPoolResizeSupport {
             var state = resizable.snapshot();
             snapshot.setQueueSize(state.size());
             snapshot.setRemainingCapacity(state.capacity() - state.size());
+            snapshot.setQueueCapacity(state.capacity());
         } else {
-            snapshot.setQueueSize(queue.size());
-            snapshot.setRemainingCapacity(queue.remainingCapacity());
+            int size = queue.size();
+            int remaining = queue.remainingCapacity();
+            snapshot.setQueueSize(size);
+            snapshot.setRemainingCapacity(remaining);
+            long total = (long) size + remaining;
+            snapshot.setQueueCapacity(total > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) total);
         }
     }
 }

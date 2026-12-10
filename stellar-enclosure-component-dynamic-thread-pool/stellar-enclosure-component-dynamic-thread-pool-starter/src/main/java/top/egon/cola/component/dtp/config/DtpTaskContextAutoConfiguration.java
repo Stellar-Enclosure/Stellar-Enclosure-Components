@@ -55,8 +55,11 @@ public class DtpTaskContextAutoConfiguration {
     public AsyncUncaughtExceptionHandler dtpAsyncUncaughtExceptionHandler(
             @Qualifier("dtpTaskExceptionHandler") ObjectProvider<DtpTaskExceptionHandler> handlers,
             @Qualifier("dtpValidationUtils") ObjectProvider<ValidationUtils> validation,
-            DynamicThreadPoolAutoProperties properties) {
-        return new DtpAsyncUncaughtExceptionHandler(handlers, validation, properties);
+            DynamicThreadPoolAutoProperties properties,
+            org.springframework.core.env.Environment environment) {
+        String appName = DynamicThreadPoolAutoConfig.resolveAppName(environment, properties);
+        String instanceId = DynamicThreadPoolAutoConfig.resolveInstanceId(environment, properties, appName);
+        return new DtpAsyncUncaughtExceptionHandler(handlers, validation, properties, appName, instanceId);
     }
 
     @Configuration(proxyBeanMethods = false)

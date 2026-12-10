@@ -1,6 +1,8 @@
 package top.egon.cola.component.dtp.registry.redis;
 
+import org.redisson.api.RBatch;
 import org.redisson.api.RBucket;
+import org.redisson.api.RBuckets;
 import org.redisson.api.RKeys;
 import org.redisson.api.RList;
 import org.redisson.api.RSet;
@@ -19,7 +21,10 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * @ClassName: RedisRegistry
@@ -30,16 +35,33 @@ import java.util.List;
  */
 public class RedisRegistry implements IRegistry {
 
-    private static final Duration SNAPSHOT_TTL = Duration.ofSeconds(90);
+    private static final Duration MIN_SNAPSHOT_TTL = Duration.ofSeconds(90);
 
     private static final Duration AUDIT_EVENT_TTL = Duration.ofDays(30);
+
+    private static final int MAX_AUDIT_EVENTS_PER_DAY = 10_000;
 
     private static final DateTimeFormatter EVENT_DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
 
     private final RedissonClient redissonClient;
 
+    private final Duration snapshotTtl;
+
     public RedisRegistry(RedissonClient redissonClient) {
+        this(redissonClient, null);
+    }
+
+    public RedisRegistry(RedissonClient redissonClient, Duration reportInterval) {
         this.redissonClient = redissonClient;
+        this.snapshotTtl = resolveSnapshotTtl(reportInterval);
+    }
+
+    private static Duration resolveSnapshotTtl(Duration reportInterval) {
+        if (reportInterval == null || reportInterval.isZero() || reportInterval.isNegative()) {
+            return MIN_SNAPSHOT_TTL;
+        }
+        Duration scaled = reportInterval.multipliedBy(3);
+        return scaled.compareTo(MIN_SNAPSHOT_TTL) > 0 ? scaled : MIN_SNAPSHOT_TTL;
     }
 
     @Override
@@ -52,21 +74,73 @@ public class RedisRegistry implements IRegistry {
 
         RBucket<ExecutorSnapshot> bucket = redissonClient.getBucket(
                 DtpRedisKeys.snapshot(snapshot.getAppName(), snapshot.getInstanceId(), snapshot.getExecutorName()));
-        bucket.set(snapshot, SNAPSHOT_TTL);
+        bucket.set(snapshot, snapshotTtl);
     }
 
     @Override
     public void reportSnapshots(List<ExecutorSnapshot> snapshots) {
-        for (ExecutorSnapshot snapshot : snapshots) {
-            reportSnapshot(snapshot);
+        if (snapshots == null || snapshots.isEmpty()) {
+            return;
         }
+        RBatch batch = redissonClient.createBatch();
+        if (batch == null) {
+            for (ExecutorSnapshot snapshot : snapshots) {
+                reportSnapshot(snapshot);
+            }
+            return;
+        }
+        Set<String> seenApps = new LinkedHashSet<>();
+        Set<String> seenInstances = new LinkedHashSet<>();
+        for (ExecutorSnapshot snapshot : snapshots) {
+            if (seenApps.add(snapshot.getAppName())) {
+                batch.getSet(DtpRedisKeys.apps()).addAsync(snapshot.getAppName());
+            }
+            String instanceKey = snapshot.getAppName() + "\u0000" + snapshot.getInstanceId();
+            if (seenInstances.add(instanceKey)) {
+                batch.getSet(DtpRedisKeys.instances(snapshot.getAppName())).addAsync(snapshot.getInstanceId());
+            }
+            batch.getBucket(DtpRedisKeys.snapshot(snapshot.getAppName(), snapshot.getInstanceId(), snapshot.getExecutorName()))
+                    .setAsync(snapshot, snapshotTtl);
+        }
+        batch.execute();
+    }
+
+    @Override
+    public Set<String> queryApps() {
+        RSet<String> apps = redissonClient.getSet(DtpRedisKeys.apps());
+        return apps.readAll();
+    }
+
+    @Override
+    public Set<String> queryInstances(String appName) {
+        RSet<String> instances = redissonClient.getSet(DtpRedisKeys.instances(appName));
+        return instances.readAll();
     }
 
     @Override
     public List<ExecutorSnapshot> querySnapshots(String appName, String instanceId) {
-        List<ExecutorSnapshot> snapshots = new ArrayList<>();
+        List<String> matchedKeys = new ArrayList<>();
         RKeys keys = redissonClient.getKeys();
         for (String key : keys.getKeysByPattern(DtpRedisKeys.snapshot(appName, instanceId, "*"))) {
+            matchedKeys.add(key);
+        }
+        if (matchedKeys.isEmpty()) {
+            return List.of();
+        }
+        RBuckets buckets = redissonClient.getBuckets();
+        if (buckets != null) {
+            Map<String, ExecutorSnapshot> values = buckets.get(matchedKeys.toArray(String[]::new));
+            List<ExecutorSnapshot> snapshots = new ArrayList<>(values.size());
+            for (String key : matchedKeys) {
+                ExecutorSnapshot snapshot = values.get(key);
+                if (snapshot != null) {
+                    snapshots.add(snapshot);
+                }
+            }
+            return snapshots;
+        }
+        List<ExecutorSnapshot> snapshots = new ArrayList<>(matchedKeys.size());
+        for (String key : matchedKeys) {
             RBucket<ExecutorSnapshot> bucket = redissonClient.getBucket(key);
             ExecutorSnapshot snapshot = bucket.get();
             if (snapshot != null) {
@@ -84,14 +158,23 @@ public class RedisRegistry implements IRegistry {
 
     @Override
     public void publishConfigChange(DtpConfigChangeMessage message) {
+        publishConfigChangeWithResult(message);
+    }
+
+    @Override
+    public long publishConfigChangeWithResult(DtpConfigChangeMessage message) {
         RTopic topic = redissonClient.getTopic(DtpRedisKeys.changeTopic(message.getAppName()));
-        topic.publish(message);
+        return topic.publish(message);
     }
 
     @Override
     public void recordAuditEvent(DtpAuditEvent event) {
         RList<DtpAuditEvent> list = redissonClient.getList(DtpRedisKeys.event(event.getAppName(), formatEventDate(event.getCreatedAt())));
         list.add(event);
+        int size = list.size();
+        if (size > MAX_AUDIT_EVENTS_PER_DAY) {
+            list.trim(size - MAX_AUDIT_EVENTS_PER_DAY, -1);
+        }
         list.expire(AUDIT_EVENT_TTL);
     }
 

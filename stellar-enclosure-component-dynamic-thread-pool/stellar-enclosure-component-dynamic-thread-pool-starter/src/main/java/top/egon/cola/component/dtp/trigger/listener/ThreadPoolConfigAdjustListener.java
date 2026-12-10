@@ -12,6 +12,9 @@ import top.egon.cola.component.dtp.registry.model.DtpConfigChangeMessage;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import java.time.Duration;
@@ -71,7 +74,20 @@ public class ThreadPoolConfigAdjustListener implements MessageListener<DtpConfig
             CompletableFuture<AppliedChange> pending = new CompletableFuture<>();
             CompletableFuture<AppliedChange> previous = applied.asMap().putIfAbsent(key, pending);
             if (previous != null) {
-                AppliedChange existing = previous.join();
+                AppliedChange existing;
+                try {
+                    existing = previous.get(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    log.warn("动态线程池等待重复消息处理被中断 app={} instance={} executor={} messageId={}",
+                            message.getAppName(), message.getInstanceId(), message.getExecutorName(), message.getMessageId());
+                    return;
+                } catch (TimeoutException | ExecutionException e) {
+                    log.warn("动态线程池重复消息等待前序结果失败 app={} instance={} executor={} messageId={} cause={}",
+                            message.getAppName(), message.getInstanceId(), message.getExecutorName(), message.getMessageId(),
+                            e.getClass().getSimpleName());
+                    return;
+                }
                 if (!definition.equals(existing.definition)) {
                     log.warn("动态线程池重复消息内容冲突 app={} instance={} executor={} messageId={}",
                             message.getAppName(), message.getInstanceId(), message.getExecutorName(), message.getMessageId());
@@ -82,9 +98,16 @@ public class ThreadPoolConfigAdjustListener implements MessageListener<DtpConfig
             try {
                 result = Objects.requireNonNull(dynamicThreadPoolService.updateExecutor(command), "update result");
                 pending.complete(new AppliedChange(definition, result));
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
                 pending.completeExceptionally(e);
-                throw e;
+                applied.invalidate(key);
+                if (e instanceof Error error) {
+                    throw error;
+                }
+                if (e instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                throw new IllegalStateException(e);
             }
             try { registry.recordAuditEvent(buildAuditEvent(message, result, traceContext)); }
             catch (RuntimeException e) {

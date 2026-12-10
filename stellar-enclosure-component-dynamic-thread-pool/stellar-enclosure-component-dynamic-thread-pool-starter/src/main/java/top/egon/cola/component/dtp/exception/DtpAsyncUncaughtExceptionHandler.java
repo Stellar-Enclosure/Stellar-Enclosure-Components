@@ -27,18 +27,38 @@ import top.egon.cola.component.common.core.enums.ExceptionCategory;
 
 /** Spring void异常必须在外层Callable返回前向同任务发出失败信号。 */
 @Slf4j
-@RequiredArgsConstructor(onConstructor_ = @Autowired)
 public class DtpAsyncUncaughtExceptionHandler implements AsyncUncaughtExceptionHandler {
-    @Qualifier("dtpTaskExceptionHandler")
     private final ObjectProvider<DtpTaskExceptionHandler> handlers;
-    @Qualifier("dtpValidationUtils")
     private final ObjectProvider<ValidationUtils> validation;
-    @Qualifier("egon.cola.component.dtp-top.egon.cola.component.dtp.config.DynamicThreadPoolAutoProperties")
     private final DynamicThreadPoolAutoProperties properties;
+    private final String resolvedAppName;
+    private final String resolvedInstanceId;
     private final AtomicLong lastSystemLog = new AtomicLong(Long.MIN_VALUE);
     private final AtomicLong lastBusinessLog = new AtomicLong(Long.MIN_VALUE);
     private final AtomicLong suppressedSystem = new AtomicLong();
     private final AtomicLong suppressedBusiness = new AtomicLong();
+
+    @Autowired
+    public DtpAsyncUncaughtExceptionHandler(
+            @Qualifier("dtpTaskExceptionHandler") ObjectProvider<DtpTaskExceptionHandler> handlers,
+            @Qualifier("dtpValidationUtils") ObjectProvider<ValidationUtils> validation,
+            @Qualifier("egon.cola.component.dtp-top.egon.cola.component.dtp.config.DynamicThreadPoolAutoProperties")
+            DynamicThreadPoolAutoProperties properties) {
+        this(handlers, validation, properties, properties.getAppName(), properties.getInstanceId());
+    }
+
+    public DtpAsyncUncaughtExceptionHandler(
+            ObjectProvider<DtpTaskExceptionHandler> handlers,
+            ObjectProvider<ValidationUtils> validation,
+            DynamicThreadPoolAutoProperties properties,
+            String resolvedAppName,
+            String resolvedInstanceId) {
+        this.handlers = handlers;
+        this.validation = validation;
+        this.properties = properties;
+        this.resolvedAppName = resolvedAppName;
+        this.resolvedInstanceId = resolvedInstanceId;
+    }
 
     @Override
     public void handleUncaughtException(Throwable failure, Method method, Object... params) {
@@ -61,7 +81,7 @@ public class DtpAsyncUncaughtExceptionHandler implements AsyncUncaughtExceptionH
                     && last.compareAndSet(previous, now);
             if (!eligible) { suppressed.incrementAndGet(); }
             DtpTaskFailureBO report = DtpTaskFailureBO.builder().failureId(UUID.randomUUID().toString())
-                .appName(properties.getAppName()).instanceId(properties.getInstanceId()).source("ASYNC_VOID")
+                .appName(resolvedAppName).instanceId(resolvedInstanceId).source("ASYNC_VOID")
                 .traceId(trace.mdcContext().get(TraceContext.TRACE_ID)).requestId(trace.requestId())
                 .threadName(Thread.currentThread().getName()).methodName(methodName).observedAt(Instant.now())
                 .cause(failure).logEligible(eligible).suppressedCount(eligible ? suppressed.getAndSet(0) : 0).build();

@@ -20,6 +20,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * @ClassName: DynamicThreadPoolAutoProperties
@@ -42,8 +44,14 @@ public class DynamicThreadPoolAutoProperties {
 
     private String instanceId;
 
+    private List<String> includeExecutors = new ArrayList<>();
+
+    private List<String> excludeExecutors = new ArrayList<>();
+
     private Registry registry = new Registry();
 
+    @Valid
+    @NotNull
     private Report report = new Report();
 
     @Valid
@@ -144,7 +152,14 @@ public class DynamicThreadPoolAutoProperties {
 
         private boolean enabled = true;
 
+        @NotNull
         private Duration interval = Duration.ofSeconds(20);
+
+        @JsonIgnore
+        @AssertTrue(message = "report interval must be positive and fit nanoseconds")
+        public boolean isDurationValid() {
+            return positiveDuration(interval);
+        }
 
     }
 

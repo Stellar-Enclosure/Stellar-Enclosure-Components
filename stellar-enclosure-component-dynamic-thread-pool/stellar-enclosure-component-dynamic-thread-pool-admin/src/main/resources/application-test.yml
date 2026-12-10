@@ -1,23 +1,6 @@
 server:
   port: 8091
 
-# 线程池配置
-thread:
-  pool:
-    executor:
-      config:
-        core-pool-size: 20
-        max-pool-size: 50
-        keep-alive-time: 5000
-        block-queue-size: 5000
-        policy: CallerRunsPolicy
-
-# 日志
-logging:
-  level:
-    root: info
-  config: classpath:logback-spring.xml
-
 egon:
   cola:
     component:
@@ -38,6 +21,17 @@ egon:
             queue-usage-threshold: 0.8
             consecutive-samples: 3
             cooldown: 60s
+        registry:
+          redis:
+            host: ${EGON_COLA_DTP_REDIS_HOST:127.0.0.1}
+            port: ${EGON_COLA_DTP_REDIS_PORT:6379}
+            password: ${EGON_COLA_DTP_REDIS_PASSWORD:}
+            database: ${EGON_COLA_DTP_REDIS_DATABASE:0}
+
+logging:
+  level:
+    root: info
+  config: classpath:logback-spring.xml
 
 springdoc:
   api-docs:

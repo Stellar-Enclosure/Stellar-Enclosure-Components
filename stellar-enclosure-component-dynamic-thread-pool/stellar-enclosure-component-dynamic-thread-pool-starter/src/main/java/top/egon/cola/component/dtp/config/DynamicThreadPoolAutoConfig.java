@@ -3,34 +3,34 @@ package top.egon.cola.component.dtp.config;
 import top.egon.cola.component.dtp.exception.LoggingDtpTaskExceptionHandler;
 import top.egon.cola.component.dtp.exception.DtpTaskExceptionHandler;
 import top.egon.cola.component.dtp.context.DtpTaskContextManager;
-import com.fasterxml.jackson.annotation.JsonAutoDetect;
-import com.fasterxml.jackson.annotation.JsonTypeInfo;
-import com.fasterxml.jackson.annotation.PropertyAccessor;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.jsontype.impl.LaissezFaireSubTypeValidator;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.StringUtils;
 import org.redisson.Redisson;
 import org.redisson.api.RTopic;
 import org.redisson.api.RedissonClient;
-import org.redisson.codec.JsonJacksonCodec;
 import org.redisson.config.Config;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.validation.autoconfigure.ValidationAutoConfiguration;
 import org.springframework.context.ApplicationContext;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
 import top.egon.cola.component.common.core.validation.ValidationUtils;
 import top.egon.cola.component.dtp.executor.ThreadManage;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import top.egon.cola.component.dtp.domain.DynamicThreadPoolService;
 import top.egon.cola.component.dtp.domain.IDynamicThreadPoolService;
 import top.egon.cola.component.dtp.executor.ManagedExecutorRegistry;
@@ -38,6 +38,7 @@ import top.egon.cola.component.dtp.metrics.DtpMeterBinder;
 import top.egon.cola.component.dtp.registry.IRegistry;
 import top.egon.cola.component.dtp.registry.model.DtpConfigChangeMessage;
 import top.egon.cola.component.dtp.registry.model.DtpRedisKeys;
+import top.egon.cola.component.dtp.registry.redis.DtpRedisCodecFactory;
 import top.egon.cola.component.dtp.registry.redis.RedisRegistry;
 import top.egon.cola.component.dtp.trigger.job.ThreadPoolDataReportJob;
 import top.egon.cola.component.dtp.trigger.listener.ThreadPoolConfigAdjustListener;
@@ -51,33 +52,31 @@ import java.lang.management.ManagementFactory;
  * @datetime: 2025Year-01Month-05Day-21:14
  * @Version: 1.0
  */
-@AutoConfiguration
+@AutoConfiguration(after = ValidationAutoConfiguration.class)
 @EnableConfigurationProperties(DynamicThreadPoolAutoProperties.class)
 @ConditionalOnProperty(prefix = "egon.cola.component.dtp", name = "enabled", havingValue = "true", matchIfMissing = true)
 @Slf4j
 public class DynamicThreadPoolAutoConfig {
 
     @Bean("dynamicThreadRedissonClient")
+    @ConditionalOnMissingBean(name = "dynamicThreadRedissonClient")
+    @ConditionalOnProperty(prefix = "egon.cola.component.dtp.registry", name = "type", havingValue = "redis", matchIfMissing = true)
     public RedissonClient redissonClient(DynamicThreadPoolAutoProperties properties) {
-        Config config = new Config();
-
-        // 使用自定义 ObjectMapper 的 JsonJacksonCodec
-        config.setCodec(new JsonJacksonCodec(createRedisObjectMapper()));
-
         DynamicThreadPoolAutoProperties.Redis redis = properties.getRegistry().getRedis();
-        config.useSingleServer()
-                .setAddress("redis://" + redis.getHost() + ":" + redis.getPort())
-                .setPassword(redis.getPassword())
-                .setDatabase(redis.getDatabase())
-                .setConnectionPoolSize(redis.getPoolSize())
-                .setConnectionMinimumIdleSize(redis.getMinIdleSize())
-                .setIdleConnectionTimeout(redis.getIdleTimeout())
-                .setConnectTimeout(redis.getConnectTimeout())
-                .setRetryAttempts(redis.getRetryAttempts())
-                .setRetryInterval(redis.getRetryInterval())
-                .setPingConnectionInterval(redis.getPingInterval())
-                .setKeepAlive(redis.isKeepAlive())
-        ;
+        Config config = DtpRedisCodecFactory.createSingleServerConfig(
+                redis.getHost(),
+                redis.getPort(),
+                redis.getPassword(),
+                redis.getDatabase(),
+                redis.getPoolSize(),
+                redis.getMinIdleSize(),
+                redis.getIdleTimeout(),
+                redis.getConnectTimeout(),
+                redis.getRetryAttempts(),
+                redis.getRetryInterval(),
+                redis.getPingInterval(),
+                redis.isKeepAlive()
+        );
 
         RedissonClient redissonClient = Redisson.create(config);
         log.info("动态线程池，注册器（redis）链接初始化完成。{} {} {}", redis.getHost(), redis.getPoolSize(), !redissonClient.isShutdown());
@@ -85,20 +84,15 @@ public class DynamicThreadPoolAutoConfig {
     }
 
     static ObjectMapper createRedisObjectMapper() {
-        ObjectMapper objectMapper = new ObjectMapper();
-        objectMapper.registerModule(new JavaTimeModule());
-        objectMapper.activateDefaultTyping(
-            LaissezFaireSubTypeValidator.instance,
-            ObjectMapper.DefaultTyping.NON_FINAL,
-            JsonTypeInfo.As.PROPERTY
-        );
-        objectMapper.setVisibility(PropertyAccessor.ALL, JsonAutoDetect.Visibility.ANY);
-        return objectMapper;
+        return DtpRedisCodecFactory.createRedisObjectMapper();
     }
 
     @Bean("redisRegistry")
-    public IRegistry redisRegistry(@Qualifier("dynamicThreadRedissonClient") RedissonClient dynamicThreadRedissonClient) {
-        return new RedisRegistry(dynamicThreadRedissonClient);
+    @ConditionalOnMissingBean(IRegistry.class)
+    @ConditionalOnBean(name = "dynamicThreadRedissonClient")
+    public IRegistry redisRegistry(@Qualifier("dynamicThreadRedissonClient") RedissonClient dynamicThreadRedissonClient,
+                                   DynamicThreadPoolAutoProperties properties) {
+        return new RedisRegistry(dynamicThreadRedissonClient, properties.getReport().getInterval());
     }
 
     public ManagedExecutorRegistry managedExecutorRegistry(ApplicationContext applicationContext,
@@ -134,28 +128,28 @@ public class DynamicThreadPoolAutoConfig {
 
     @Bean("dtpExecutorBeanPostProcessor")
     public static DtpExecutorBeanPostProcessor dtpExecutorBeanPostProcessor(
-            @Qualifier("managedExecutorRegistry") ObjectProvider<ManagedExecutorRegistry> registry) {
-        return new DtpExecutorBeanPostProcessor(registry);
-    }
-
-    @Bean("dtpValidator")
-    public LocalValidatorFactoryBean dtpValidator() {
-        return new LocalValidatorFactoryBean();
+            @Qualifier("managedExecutorRegistry") ObjectProvider<ManagedExecutorRegistry> registry,
+            ObjectProvider<DynamicThreadPoolAutoProperties> properties) {
+        return new DtpExecutorBeanPostProcessor(registry, properties);
     }
 
     @Bean("dtpValidationUtils")
-    public ValidationUtils dtpValidationUtils(@Qualifier("dtpValidator") jakarta.validation.Validator validator) {
-        return new ValidationUtils(validator);
+    @ConditionalOnMissingBean(name = "dtpValidationUtils")
+    public ValidationUtils dtpValidationUtils(ObjectProvider<Validator> validators) {
+        return new ValidationUtils(validators.getIfAvailable(
+                () -> Validation.buildDefaultValidatorFactory().getValidator()));
     }
 
     @Bean("threadManage")
+    @ConditionalOnMissingBean(name = "threadManage")
     public ThreadManage threadManage(@Qualifier("managedExecutorRegistry") ManagedExecutorRegistry registry,
                                       @Qualifier("dynamicThreadPollService") IDynamicThreadPoolService service,
                                       @Qualifier("dtpValidationUtils") ValidationUtils validation) {
         return new ThreadManage(registry, service, validation);
     }
 
-    @Bean("dynamicThreadPollService")
+    @Bean({"dynamicThreadPollService", "dynamicThreadPoolService"})
+    @ConditionalOnMissingBean(IDynamicThreadPoolService.class)
     public DynamicThreadPoolService dynamicThreadPollService(
             @Qualifier("managedExecutorRegistry") ManagedExecutorRegistry managedExecutorRegistry,
             @Qualifier("dtpValidationUtils") ValidationUtils validation) {
@@ -179,6 +173,7 @@ public class DynamicThreadPoolAutoConfig {
     }
 
     @Bean(name = "dynamicThreadPoolRedisTopic")
+    @ConditionalOnBean(name = "dynamicThreadRedissonClient")
     public RTopic dynamicThreadPoolRedisTopic(ApplicationContext applicationContext,
                                              DynamicThreadPoolAutoProperties properties,
                                              @Qualifier("dynamicThreadRedissonClient") RedissonClient redissonClient,
@@ -190,10 +185,14 @@ public class DynamicThreadPoolAutoConfig {
     }
 
     String resolveAppName(ApplicationContext applicationContext, DynamicThreadPoolAutoProperties properties) {
-        if (StringUtils.hasText(properties.getAppName())) {
+        return resolveAppName(applicationContext.getEnvironment(), properties);
+    }
+
+    public static String resolveAppName(Environment environment, DynamicThreadPoolAutoProperties properties) {
+        if (properties != null && StringUtils.hasText(properties.getAppName())) {
             return properties.getAppName();
         }
-        String springApplicationName = applicationContext.getEnvironment().getProperty("spring.application.name");
+        String springApplicationName = environment == null ? null : environment.getProperty("spring.application.name");
         if (StringUtils.hasText(springApplicationName)) {
             return springApplicationName;
         }
@@ -201,12 +200,16 @@ public class DynamicThreadPoolAutoConfig {
     }
 
     String resolveInstanceId(ApplicationContext applicationContext, DynamicThreadPoolAutoProperties properties, String appName) {
-        if (StringUtils.hasText(properties.getInstanceId())) {
+        return resolveInstanceId(applicationContext.getEnvironment(), properties, appName);
+    }
+
+    public static String resolveInstanceId(Environment environment, DynamicThreadPoolAutoProperties properties, String appName) {
+        if (properties != null && StringUtils.hasText(properties.getInstanceId())) {
             return properties.getInstanceId();
         }
-        String serverPort = applicationContext.getEnvironment().getProperty("server.port");
-        if (StringUtils.hasText(serverPort)) {
-            return appName + "-" + serverPort;
+        String serverPort = environment == null ? null : environment.getProperty("server.port");
+        if (StringUtils.hasText(serverPort) && !"0".equals(serverPort.trim())) {
+            return appName + "-" + serverPort.trim();
         }
         return appName + "-" + ManagementFactory.getRuntimeMXBean().getName();
     }
@@ -216,6 +219,17 @@ public class DynamicThreadPoolAutoConfig {
     @EnableScheduling
     @ConditionalOnProperty(prefix = "egon.cola.component.dtp.report", name = "enabled", havingValue = "true", matchIfMissing = true)
     static class DtpReportConfiguration {
+
+        @Bean("dtpReportTaskScheduler")
+        @ConditionalOnMissingBean(name = "dtpReportTaskScheduler")
+        public TaskScheduler dtpReportTaskScheduler() {
+            ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+            scheduler.setPoolSize(1);
+            scheduler.setThreadNamePrefix("dtp-report-");
+            scheduler.setDaemon(true);
+            scheduler.setWaitForTasksToCompleteOnShutdown(false);
+            return scheduler;
+        }
 
         @Bean("threadPoolDataReportJob")
         public ThreadPoolDataReportJob threadPoolDataReportJob(IDynamicThreadPoolService dynamicThreadPoolService,

@@ -76,11 +76,18 @@ public class ThreadPoolExecutorManagedExecutor extends DtpContextAwareExecutorSe
         snapshot.setResizable(true);
         snapshot.setCorePoolSize(executor.getCorePoolSize());
         snapshot.setMaximumPoolSize(executor.getMaximumPoolSize());
+        snapshot.setKeepAliveSeconds(executor.getKeepAliveTime(TimeUnit.SECONDS));
+        snapshot.setAllowCoreThreadTimeOut(executor.allowsCoreThreadTimeOut());
+        snapshot.setLargestPoolSize(executor.getLargestPoolSize());
         snapshot.setActiveCount(executor.getActiveCount());
         snapshot.setPoolSize(executor.getPoolSize());
         snapshot.setTaskCount(executor.getTaskCount());
         snapshot.setCompletedTaskCount(executor.getCompletedTaskCount());
         ThreadPoolResizeSupport.queueSnapshot(queue, snapshot);
+        snapshot.setQueueResizable(supportsQueueResize());
+        if (executor.getRejectedExecutionHandler() != null) {
+            snapshot.setRejectedHandlerType(executor.getRejectedExecutionHandler().getClass().getSimpleName());
+        }
         if (taskObserver() != null) {
             snapshot.setSubmittedTasks(taskObserver().submittedTasks());
             snapshot.setFailedTasks(taskObserver().failedTasks());

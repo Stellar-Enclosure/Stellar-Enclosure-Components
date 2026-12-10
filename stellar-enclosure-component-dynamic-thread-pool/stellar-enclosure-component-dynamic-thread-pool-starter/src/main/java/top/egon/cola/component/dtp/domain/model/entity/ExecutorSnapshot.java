@@ -33,6 +33,12 @@ public class ExecutorSnapshot {
 
     private Integer maximumPoolSize;
 
+    private Long keepAliveSeconds;
+
+    private Boolean allowCoreThreadTimeOut;
+
+    private Integer largestPoolSize;
+
     private Integer activeCount;
 
     private Integer poolSize;
@@ -46,6 +52,12 @@ public class ExecutorSnapshot {
     private Integer queueSize;
 
     private Integer remainingCapacity;
+
+    private Integer queueCapacity;
+
+    private Boolean queueResizable;
+
+    private String rejectedHandlerType;
 
     private Integer concurrencyLimit;
 

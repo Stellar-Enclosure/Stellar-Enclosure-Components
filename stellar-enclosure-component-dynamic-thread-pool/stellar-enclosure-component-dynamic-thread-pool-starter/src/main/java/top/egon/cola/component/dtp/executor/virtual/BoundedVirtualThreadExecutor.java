@@ -26,6 +26,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * @author      有罗敷的马同学
@@ -47,19 +48,21 @@ public class BoundedVirtualThreadExecutor extends AbstractExecutorService {
 
     private final AdjustableSemaphore semaphore;
 
+    private final ExecutorService rawDelegate;
+
     private final ExecutorService delegate;
 
     private final AtomicInteger concurrencyLimit;
 
     private final AtomicLong runningTasks = new AtomicLong();
 
-    private final AtomicLong submittedTasks = new AtomicLong();
+    private final LongAdder submittedTasks = new LongAdder();
 
-    private final AtomicLong completedTasks = new AtomicLong();
+    private final LongAdder completedTasks = new LongAdder();
 
-    private final AtomicLong failedTasks = new AtomicLong();
+    private final LongAdder failedTasks = new LongAdder();
 
-    private final AtomicLong rejectedTasks = new AtomicLong();
+    private final LongAdder rejectedTasks = new LongAdder();
 
     public BoundedVirtualThreadExecutor(String threadNamePrefix, int concurrencyLimit) {
         if (concurrencyLimit <= 0) {
@@ -69,11 +72,11 @@ public class BoundedVirtualThreadExecutor extends AbstractExecutorService {
         this.concurrencyLimit = new AtomicInteger(concurrencyLimit);
         this.semaphore = new AdjustableSemaphore(concurrencyLimit);
         java.util.concurrent.ThreadFactory factory = Thread.ofVirtual().name(threadNamePrefix + "-", 0).factory();
-        ExecutorService virtualExecutor = Executors.newThreadPerTaskExecutor(task -> {
+        this.rawDelegate = Executors.newThreadPerTaskExecutor(task -> {
             DtpTaskObserver observer = taskObserver;
             return (observer == null ? factory : observer.threadFactory(factory)).newThread(task);
         });
-        this.delegate = new DtpContextAwareExecutorService(virtualExecutor);
+        this.delegate = new DtpContextAwareExecutorService(rawDelegate);
     }
 
     @Override
@@ -211,18 +214,19 @@ public class BoundedVirtualThreadExecutor extends AbstractExecutorService {
         } else {
             observed = observer == null ? command : observer.decorate(command, false);
         }
-        submittedTasks.incrementAndGet();
+        submittedTasks.increment();
         if (!semaphore.tryAcquire()) {
-            rejectedTasks.incrementAndGet();
+            rejectedTasks.increment();
             if (observer != null) { observer.rejected(observed); }
             throw new RejectedExecutionException("Virtual executor concurrency limit exceeded");
         }
         boolean accepted = false;
+        ExecutorService target = observer == null ? delegate : rawDelegate;
         try {
             if (command instanceof MetricsFutureTask<?> && observer == null) {
-                delegate.execute(observed);
+                target.execute(observed);
             } else {
-                delegate.execute(() -> {
+                target.execute(() -> {
                     runningTasks.incrementAndGet();
                     try {
                         if (countOutcome) {
@@ -239,7 +243,7 @@ public class BoundedVirtualThreadExecutor extends AbstractExecutorService {
             accepted = true;
         } catch (RejectedExecutionException e) {
             if (observer != null) { observer.rejected(observed); }
-            rejectedTasks.incrementAndGet();
+            rejectedTasks.increment();
             throw e;
         } finally {
             if (!accepted) {
@@ -251,9 +255,9 @@ public class BoundedVirtualThreadExecutor extends AbstractExecutorService {
     private void runAndCount(Runnable command) {
         try {
             command.run();
-            completedTasks.incrementAndGet();
+            completedTasks.increment();
         } catch (Throwable e) {
-            failedTasks.incrementAndGet();
+            failedTasks.increment();
             throw e;
         }
     }
@@ -262,10 +266,10 @@ public class BoundedVirtualThreadExecutor extends AbstractExecutorService {
         return () -> {
             try {
                 T result = callable.call();
-                completedTasks.incrementAndGet();
+                completedTasks.increment();
                 return result;
             } catch (Throwable e) {
-                failedTasks.incrementAndGet();
+                failedTasks.increment();
                 throw e;
             }
         };
@@ -280,19 +284,19 @@ public class BoundedVirtualThreadExecutor extends AbstractExecutorService {
     }
 
     public long submittedTasks() {
-        return submittedTasks.get();
+        return submittedTasks.sum();
     }
 
     public long completedTasks() {
-        return completedTasks.get();
+        return completedTasks.sum();
     }
 
     public long failedTasks() {
-        return failedTasks.get();
+        return failedTasks.sum();
     }
 
     public long rejectedTasks() {
-        return rejectedTasks.get();
+        return rejectedTasks.sum();
     }
 
     public int availablePermits() {

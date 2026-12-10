@@ -68,7 +68,9 @@ public final class DtpTaskObserver {
     private final Supplier<DtpTaskExceptionHandler> handlers;
     private final Supplier<ValidationUtils> validation;
     private final DynamicThreadPoolAutoProperties.ExceptionHandling exceptionHandling;
-    private final AtomicLong lastLog = new AtomicLong(Long.MIN_VALUE);
+    private final LogBudget rejectedDiagnostics = new LogBudget();
+    private final LogBudget slowDiagnostics = new LogBudget();
+    private final LogBudget otherDiagnostics = new LogBudget();
     private final LogBudget systemErrors = new LogBudget();
     private final LogBudget businessErrors = new LogBudget();
     private final LongAdder submitted = new LongAdder();
@@ -345,28 +347,28 @@ public final class DtpTaskObserver {
         for (BiConsumer<String, Long> recorder : timingRecorders) {
             try { recorder.accept(kind, nanos); }
             catch (RuntimeException e) {
-                if (allowLog()) {
-                    log.warn("动态线程池监控回调失败 app={} instance={} executor={} cause={}",
-                            appName, instanceId, executorName, e.getClass().getSimpleName());
+                if (otherDiagnostics.allow(logCooldownNanos)) {
+                    log.warn("动态线程池监控回调失败 app={} instance={} executor={} suppressed={} cause={}",
+                            appName, instanceId, executorName, otherDiagnostics.suppressed.getAndSet(0), e.getClass().getSimpleName());
                 }
             }
         }
     }
 
-    private boolean allowLog() {
-        long now = System.nanoTime();
-        long previous = lastLog.get();
-        return (previous == Long.MIN_VALUE || now - previous >= logCooldownNanos)
-                && lastLog.compareAndSet(previous, now);
+    private LogBudget diagnosticBudget(String result) {
+        if ("rejected".equals(result)) { return rejectedDiagnostics; }
+        if (result != null && result.startsWith("slow-")) { return slowDiagnostics; }
+        return otherDiagnostics;
     }
 
     private void diagnostic(Observation observation, String result, long wait, long execution, Throwable failure) {
-        if (enabled && allowLog()) {
+        LogBudget budget = diagnosticBudget(result);
+        if (enabled && budget.allow(logCooldownNanos)) {
             TraceContext trace = effectiveTrace(observation);
             try (TraceContext.Scope ignored = trace.open()) {
-                log.warn("动态线程池任务诊断 app={} instance={} executor={} traceId={} requestId={} result={} waitNanos={} executionNanos={} cause={}",
+                log.warn("动态线程池任务诊断 app={} instance={} executor={} traceId={} requestId={} result={} waitNanos={} executionNanos={} suppressed={} cause={}",
                         appName, instanceId, executorName, trace.mdcContext().get(TraceContext.TRACE_ID),
-                        trace.requestId(), result, wait, execution,
+                        trace.requestId(), result, wait, execution, budget.suppressed.getAndSet(0),
                         failure == null ? "" : failure.getClass().getSimpleName());
             }
         }

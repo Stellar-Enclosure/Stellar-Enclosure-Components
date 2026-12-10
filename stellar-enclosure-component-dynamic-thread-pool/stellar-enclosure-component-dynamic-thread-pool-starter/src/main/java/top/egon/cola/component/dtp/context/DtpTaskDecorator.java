@@ -26,8 +26,8 @@ public class DtpTaskDecorator implements TaskDecorator {
     @Override
     public Runnable decorate(Runnable runnable) {
         Objects.requireNonNull(runnable, "runnable");
-        if (contexts == null) { return DtpRunnable.wrap(runnable); }
         if (runnable instanceof DtpTaskObserver.ObservedTask) { return runnable; }
+        if (contexts == null) { return DtpRunnable.wrap(runnable); }
         DtpTaskContextManager manager = contexts.get();
         if (manager == null) { return DtpRunnable.wrap(runnable); }
         DtpTaskContextBO context = manager.capture();

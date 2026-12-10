@@ -40,19 +40,24 @@ public class ThreadPoolDataReportJob {
         this(dynamicThreadPoolService, registry, new DynamicThreadPoolAutoProperties());
     }
 
-    @Scheduled(fixedDelayString = "${egon.cola.component.dtp.report.interval:20s}")
+    @Scheduled(fixedDelayString = "${egon.cola.component.dtp.report.interval:20s}", scheduler = "dtpReportTaskScheduler")
     public synchronized void execReportThreadPoolList() {
         try {
             List<ExecutorSnapshot> snapshots = dynamicThreadPoolService.queryExecutorSnapshots();
             checkPressure(snapshots);
             try { registry.reportSnapshots(snapshots); }
             catch (RuntimeException batchFailure) {
-                log.warn("动态线程池批量报告失败，逐池重试 cause={}", batchFailure.getClass().getSimpleName());
-                for (ExecutorSnapshot snapshot : snapshots) {
-                    try { registry.reportSnapshot(snapshot); }
-                    catch (RuntimeException e) {
-                        log.error("动态线程池单池报告失败 app={} instance={} executor={} cause={}",
-                                snapshot.getAppName(), snapshot.getInstanceId(), snapshot.getExecutorName(), e.getClass().getSimpleName());
+                if (isConnectivityFailure(batchFailure)) {
+                    log.warn("动态线程池批量报告因连接/超时失败，跳过逐池重试 count={} cause={}",
+                            snapshots.size(), batchFailure.getClass().getSimpleName());
+                } else {
+                    log.warn("动态线程池批量报告失败，逐池重试 cause={}", batchFailure.getClass().getSimpleName());
+                    for (ExecutorSnapshot snapshot : snapshots) {
+                        try { registry.reportSnapshot(snapshot); }
+                        catch (RuntimeException e) {
+                            log.error("动态线程池单池报告失败 app={} instance={} executor={} cause={}",
+                                    snapshot.getAppName(), snapshot.getInstanceId(), snapshot.getExecutorName(), e.getClass().getSimpleName());
+                        }
                     }
                 }
             }
@@ -60,6 +65,18 @@ public class ThreadPoolDataReportJob {
         } catch (Exception e) {
             log.error("动态线程池，定时上报执行器快照失败", e);
         }
+    }
+
+    private static boolean isConnectivityFailure(Throwable error) {
+        Throwable cursor = error;
+        while (cursor != null) {
+            String name = cursor.getClass().getSimpleName();
+            if (name.contains("Timeout") || name.contains("Connection") || name.contains("Shutdown")) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
     }
 
     private void checkPressure(List<ExecutorSnapshot> snapshots) {
