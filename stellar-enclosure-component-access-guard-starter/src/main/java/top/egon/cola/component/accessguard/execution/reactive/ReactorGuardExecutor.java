@@ -13,6 +13,7 @@ import top.egon.cola.component.accessguard.core.plan.ExecutionConfig;
 import top.egon.cola.component.accessguard.execution.TimeLimitMode;
 
 import java.util.Objects;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeoutException;
 
 public final class ReactorGuardExecutor implements ReactiveGuardExecutor {
@@ -33,21 +34,31 @@ public final class ReactorGuardExecutor implements ReactiveGuardExecutor {
         Objects.requireNonNull(invocation, "invocation");
         Objects.requireNonNull(returnType, "returnType");
         if (Mono.class.isAssignableFrom(returnType)) {
-            return Mono.defer(() -> prepareMono(invocation));
+            return Mono.defer(() -> prepareMonoStage(invocation)
+                    .flatMap(prepared -> executeMono(invocation, prepared)));
         }
         if (Flux.class.isAssignableFrom(returnType)) {
-            return Flux.defer(() -> prepareFlux(invocation));
+            return Flux.defer(() -> prepareMonoStage(invocation)
+                    .flatMapMany(prepared -> executeFlux(invocation, prepared)));
         }
         throw new IllegalArgumentException("Unsupported reactive return type " + returnType.getName());
     }
 
-    private Mono<?> prepareMono(GuardInvocation invocation) {
-        PreparedGuardExecution prepared;
+    private Mono<PreparedGuardExecution> prepareMonoStage(GuardInvocation invocation) {
+        CompletionStage<PreparedGuardExecution> stage;
         try {
-            prepared = engine.prepare(invocation);
+            stage = engine.prepareAsync(invocation);
+            if (stage == null) {
+                return Mono.just(engine.prepare(invocation));
+            }
         } catch (Throwable throwable) {
             return Mono.error(throwable);
         }
+        return Mono.fromCompletionStage(stage)
+                .switchIfEmpty(Mono.fromSupplier(() -> engine.prepare(invocation)));
+    }
+
+    private Mono<?> executeMono(GuardInvocation invocation, PreparedGuardExecution prepared) {
         prepared.stage("admission", prepared.admission());
         if (!prepared.admitted()) {
             return withCancellation(prepared, resolveMono(prepared, prepared::resolveAdmission));
@@ -56,12 +67,11 @@ public final class ReactorGuardExecutor implements ReactiveGuardExecutor {
         try {
             value = invocation.continuation().execute();
         } catch (Throwable throwable) {
-            return withCancellation(prepared, resolveMono(prepared, () -> prepared.resolveFailure(
-                    GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION")));
+            return withCancellation(prepared, handleMonoBusinessFailure(prepared, throwable));
         }
         if (!(value instanceof Mono<?> source)) {
-            return withCancellation(prepared, resolveMono(prepared, () -> prepared.resolveFailure(
-                    GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION")));
+            IllegalStateException invalid = new IllegalStateException("Mono guard method did not return Mono");
+            return withCancellation(prepared, handleMonoBusinessFailure(prepared, invalid));
         }
         Mono<Object> timed = mono(applyTimeout(source, prepared.execution().timeLimit()));
         return withCancellation(prepared, timed
@@ -69,13 +79,7 @@ public final class ReactorGuardExecutor implements ReactiveGuardExecutor {
                 .onErrorResume(error -> resolveMonoFailure(prepared, error)));
     }
 
-    private Flux<?> prepareFlux(GuardInvocation invocation) {
-        PreparedGuardExecution prepared;
-        try {
-            prepared = engine.prepare(invocation);
-        } catch (Throwable throwable) {
-            return Flux.error(throwable);
-        }
+    private Flux<?> executeFlux(GuardInvocation invocation, PreparedGuardExecution prepared) {
         prepared.stage("admission", prepared.admission());
         if (!prepared.admitted()) {
             return withCancellation(prepared, resolveFlux(prepared, prepared::resolveAdmission));
@@ -84,12 +88,11 @@ public final class ReactorGuardExecutor implements ReactiveGuardExecutor {
         try {
             value = invocation.continuation().execute();
         } catch (Throwable throwable) {
-            return withCancellation(prepared, resolveFlux(prepared, () -> prepared.resolveFailure(
-                    GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION")));
+            return withCancellation(prepared, handleFluxBusinessFailure(prepared, throwable));
         }
         if (!(value instanceof Flux<?> source)) {
-            return withCancellation(prepared, resolveFlux(prepared, () -> prepared.resolveFailure(
-                    GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION")));
+            IllegalStateException invalid = new IllegalStateException("Flux guard method did not return Flux");
+            return withCancellation(prepared, handleFluxBusinessFailure(prepared, invalid));
         }
         Flux<Object> timed = flux(applyTimeout(source, prepared.execution().timeLimit()));
         return withCancellation(prepared, timed
@@ -98,31 +101,45 @@ public final class ReactorGuardExecutor implements ReactiveGuardExecutor {
     }
 
     private Mono<Object> resolveMonoFailure(PreparedGuardExecution prepared, Throwable error) {
-        if (error instanceof AccessGuardRejectedException) {
-            prepared.finish(((AccessGuardRejectedException) error).outcome());
+        if (error instanceof AccessGuardRejectedException rejected) {
+            prepared.finish(rejected.outcome());
             return Mono.error(error);
         }
-        GuardDecision decision = error instanceof TimeoutException
-                ? GuardDecision.TIME_LIMIT_EXCEEDED
-                : GuardDecision.BUSINESS_EXCEPTION;
-        String code = decision == GuardDecision.TIME_LIMIT_EXCEEDED
-                ? "TIME_LIMIT_EXCEEDED"
-                : "BUSINESS_EXCEPTION";
-        return resolveMono(prepared, () -> prepared.resolveFailure(decision, code));
+        if (error instanceof TimeoutException) {
+            return resolveMono(prepared, () -> prepared.resolveFailure(
+                    GuardDecision.TIME_LIMIT_EXCEEDED, "TIME_LIMIT_EXCEEDED"));
+        }
+        return handleMonoBusinessFailure(prepared, error);
     }
 
     private Flux<Object> resolveFluxFailure(PreparedGuardExecution prepared, Throwable error) {
-        if (error instanceof AccessGuardRejectedException) {
-            prepared.finish(((AccessGuardRejectedException) error).outcome());
+        if (error instanceof AccessGuardRejectedException rejected) {
+            prepared.finish(rejected.outcome());
             return Flux.error(error);
         }
-        GuardDecision decision = error instanceof TimeoutException
-                ? GuardDecision.TIME_LIMIT_EXCEEDED
-                : GuardDecision.BUSINESS_EXCEPTION;
-        String code = decision == GuardDecision.TIME_LIMIT_EXCEEDED
-                ? "TIME_LIMIT_EXCEEDED"
-                : "BUSINESS_EXCEPTION";
-        return resolveFlux(prepared, () -> prepared.resolveFailure(decision, code));
+        if (error instanceof TimeoutException) {
+            return resolveFlux(prepared, () -> prepared.resolveFailure(
+                    GuardDecision.TIME_LIMIT_EXCEEDED, "TIME_LIMIT_EXCEEDED"));
+        }
+        return handleFluxBusinessFailure(prepared, error);
+    }
+
+    private Mono<Object> handleMonoBusinessFailure(PreparedGuardExecution prepared, Throwable error) {
+        if (error instanceof Error || !prepared.execution().rejection().handleBusinessException()) {
+            prepared.recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION");
+            return Mono.error(error);
+        }
+        return resolveMono(prepared, () -> prepared.resolveFailure(
+                GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION"));
+    }
+
+    private Flux<Object> handleFluxBusinessFailure(PreparedGuardExecution prepared, Throwable error) {
+        if (error instanceof Error || !prepared.execution().rejection().handleBusinessException()) {
+            prepared.recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION");
+            return Flux.error(error);
+        }
+        return resolveFlux(prepared, () -> prepared.resolveFailure(
+                GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION"));
     }
 
     private static Mono<Object> resolveMono(

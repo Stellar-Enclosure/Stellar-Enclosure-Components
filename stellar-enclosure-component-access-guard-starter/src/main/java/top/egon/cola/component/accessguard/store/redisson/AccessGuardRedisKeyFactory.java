@@ -1,5 +1,6 @@
 package top.egon.cola.component.accessguard.store.redisson;
 
+import top.egon.cola.component.accessguard.common.util.GuardHashes;
 import top.egon.cola.component.accessguard.core.plan.AdmissionConfig;
 import top.egon.cola.component.accessguard.store.LogicalQuotaAcquireCommand;
 
@@ -14,7 +15,6 @@ import java.util.regex.Pattern;
 public final class AccessGuardRedisKeyFactory {
 
     private static final Pattern SEGMENT = Pattern.compile("[A-Za-z0-9._-]+");
-    private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
 
     private final String prefix;
     private final String application;
@@ -30,6 +30,26 @@ public final class AccessGuardRedisKeyFactory {
 
     public String denyList(String ruleId, String dataVersion) {
         return list(ruleId, "deny-list", dataVersion);
+    }
+
+    public String allowListCidr(String ruleId, String dataVersion) {
+        return list(ruleId, "allow-list-cidr", dataVersion);
+    }
+
+    public String denyListCidr(String ruleId, String dataVersion) {
+        return list(ruleId, "deny-list-cidr", dataVersion);
+    }
+
+    public String listInvalidationTopic() {
+        return prefix + ':' + application + ":list-invalidation";
+    }
+
+    public String dynamicPlansHash() {
+        return prefix + ':' + application + ":dynamic-plans";
+    }
+
+    public String dynamicPlansTopic() {
+        return prefix + ':' + application + ":dynamic-plans:events";
     }
 
     public String penalty(String ruleId, String stateVersion, String keyHash) {
@@ -52,7 +72,38 @@ public final class AccessGuardRedisKeyFactory {
             case TOKEN_BUCKET -> base;
             case LEAKY_BUCKET -> base + ":leaky-bucket";
             case SLIDING_WINDOW -> base + ":sliding-window";
+            case SLIDING_WINDOW_COUNTER -> base + ":sliding-window-counter";
         };
+    }
+
+    /** Co-located Redis Cluster hash-tagged key for combined single-RTT penalty + rate-limit execution. */
+    public String combinedPenalty(String ruleId, String stateVersion, String keyHash) {
+        return combinedScope(ruleId, stateVersion, keyHash) + ":penalty-box";
+    }
+
+    /** Co-located Redis Cluster hash-tagged key for combined single-RTT penalty + rate-limit execution. */
+    public String combinedRateLimit(
+            String ruleId,
+            String stateVersion,
+            String keyHash,
+            AdmissionConfig.RateLimitAlgorithm algorithm
+    ) {
+        AdmissionConfig.RateLimitAlgorithm selected = Objects.requireNonNull(algorithm, "algorithm");
+        String base = combinedScope(ruleId, stateVersion, keyHash) + ":rate-limit";
+        return switch (selected) {
+            case TOKEN_BUCKET -> base;
+            case LEAKY_BUCKET -> base + ":leaky-bucket";
+            case SLIDING_WINDOW -> base + ":sliding-window";
+            case SLIDING_WINDOW_COUNTER -> base + ":sliding-window-counter";
+        };
+    }
+
+    private String combinedScope(String ruleId, String stateVersion, String keyHash) {
+        String hash = GuardHashes.requireSha256Hex(keyHash);
+        return prefix + ':' + application + ":combined:{"
+                + requireSegment(ruleId, "ruleId") + ':'
+                + requireSegment(stateVersion, "stateVersion") + ':'
+                + hash + '}';
     }
 
     /** The quota state and all logical decisions share one Redis Cluster slot, including across application versions. */
@@ -98,10 +149,7 @@ public final class AccessGuardRedisKeyFactory {
     }
 
     private String state(String ruleId, String policy, String stateVersion, String keyHash) {
-        String hash = Objects.requireNonNull(keyHash, "keyHash");
-        if (!HASH.matcher(hash).matches()) {
-            throw new IllegalArgumentException("keyHash must be a lowercase SHA-256 value");
-        }
+        String hash = GuardHashes.requireSha256Hex(keyHash);
         return prefix + ':' + application + ':'
                 + requireSegment(ruleId, "ruleId") + ':' + policy + ':'
                 + requireSegment(stateVersion, "stateVersion") + ':' + hash;

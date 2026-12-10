@@ -1,21 +1,25 @@
 package top.egon.cola.component.accessguard.key.contributor;
 
+import top.egon.cola.component.accessguard.common.exception.GuardKeyResolutionException;
 import top.egon.cola.component.accessguard.core.GuardInvocation;
 import top.egon.cola.component.accessguard.core.plan.KeyConfig;
 import top.egon.cola.component.accessguard.key.GuardKeyPart;
-import top.egon.cola.component.accessguard.common.exception.GuardKeyResolutionException;
 import top.egon.cola.component.accessguard.key.TrustedProxyMatcher;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class ClientIpKeyContributor implements GuardKeyContributor {
 
     public static final String HTTP_REQUEST_ATTRIBUTE = "accessGuard.httpRequest";
 
-    private final TrustedProxyMatcher trustedProxyMatcher;
+    private final TrustedProxyMatcher defaultMatcher;
+    private final Map<List<String>, TrustedProxyMatcher> matcherCache = new ConcurrentHashMap<>();
 
     public ClientIpKeyContributor(TrustedProxyMatcher trustedProxyMatcher) {
-        this.trustedProxyMatcher = trustedProxyMatcher;
+        this.defaultMatcher = trustedProxyMatcher;
     }
 
     @Override
@@ -27,14 +31,16 @@ public final class ClientIpKeyContributor implements GuardKeyContributor {
     public List<GuardKeyPart> contribute(GuardInvocation invocation, KeyConfig config) {
         Object candidate = invocation.attributes().get(HTTP_REQUEST_ATTRIBUTE);
         String remote = HttpRequestAccess.remoteAddress(candidate);
+        TrustedProxyMatcher matcher = resolveMatcher(config);
         String client = remote;
-        if (trustedProxyMatcher.matches(remote)) {
-            String forwarded = forwardedAddress(HttpRequestAccess.header(candidate, "Forwarded"));
-            if (forwarded == null) {
-                forwarded = firstAddress(HttpRequestAccess.header(candidate, "X-Forwarded-For"));
+        if (matcher != null && matcher.matches(remote)) {
+            List<String> chain = forwardedAddresses(HttpRequestAccess.header(candidate, "Forwarded"));
+            if (chain.isEmpty()) {
+                chain = xForwardedForAddresses(HttpRequestAccess.header(candidate, "X-Forwarded-For"));
             }
-            if (forwarded != null) {
-                client = forwarded;
+            String resolved = resolveRightToLeft(chain, matcher);
+            if (resolved != null) {
+                client = resolved;
             }
         }
         if (client == null || client.isBlank()) {
@@ -43,25 +49,62 @@ public final class ClientIpKeyContributor implements GuardKeyContributor {
         return List.of(new GuardKeyPart("ip", client, 0));
     }
 
-    private static String forwardedAddress(String header) {
-        if (header == null || header.isBlank()) {
-            return null;
+    private TrustedProxyMatcher resolveMatcher(KeyConfig config) {
+        if (config == null || config.trustedProxies().isEmpty()) {
+            return defaultMatcher;
         }
-        String first = header.split(",", 2)[0];
-        for (String parameter : first.split(";")) {
-            String trimmed = parameter.trim();
-            if (trimmed.regionMatches(true, 0, "for=", 0, 4)) {
-                return cleanAddress(trimmed.substring(4));
-            }
-        }
-        return null;
+        return matcherCache.computeIfAbsent(config.trustedProxies(), TrustedProxyMatcher::new);
     }
 
-    private static String firstAddress(String header) {
-        if (header == null || header.isBlank()) {
+    /**
+     * Walks the forwarded proxy chain from right (closest to our edge) to left (client) and selects
+     * the first address not belonging to {@code trustedProxies}. This prevents X-Forwarded-For spoofing.
+     */
+    private static String resolveRightToLeft(List<String> chain, TrustedProxyMatcher matcher) {
+        if (chain.isEmpty()) {
             return null;
         }
-        return cleanAddress(header.split(",", 2)[0]);
+        for (int index = chain.size() - 1; index >= 0; index--) {
+            String candidate = chain.get(index);
+            if (!matcher.matches(candidate)) {
+                return candidate;
+            }
+        }
+        return chain.getFirst();
+    }
+
+    private static List<String> forwardedAddresses(String header) {
+        if (header == null || header.isBlank()) {
+            return List.of();
+        }
+        List<String> addresses = new ArrayList<>();
+        for (String element : header.split(",")) {
+            for (String parameter : element.split(";")) {
+                String trimmed = parameter.trim();
+                if (trimmed.regionMatches(true, 0, "for=", 0, 4)) {
+                    String cleaned = cleanAddress(trimmed.substring(4));
+                    if (!cleaned.isBlank()) {
+                        addresses.add(cleaned);
+                    }
+                    break;
+                }
+            }
+        }
+        return addresses;
+    }
+
+    private static List<String> xForwardedForAddresses(String header) {
+        if (header == null || header.isBlank()) {
+            return List.of();
+        }
+        List<String> addresses = new ArrayList<>();
+        for (String part : header.split(",")) {
+            String cleaned = cleanAddress(part);
+            if (!cleaned.isBlank()) {
+                addresses.add(cleaned);
+            }
+        }
+        return addresses;
     }
 
     private static String cleanAddress(String value) {

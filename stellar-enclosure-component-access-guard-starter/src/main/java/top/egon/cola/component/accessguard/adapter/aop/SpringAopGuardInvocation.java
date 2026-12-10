@@ -8,6 +8,7 @@ import top.egon.cola.component.accessguard.core.GuardInvocationKind;
 
 import java.lang.reflect.Method;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 public final class SpringAopGuardInvocation {
@@ -18,12 +19,25 @@ public final class SpringAopGuardInvocation {
     }
 
     public static GuardInvocation create(MethodInvocation invocation, GuardBinding binding) {
+        return create(invocation, binding, List.of());
+    }
+
+    public static GuardInvocation create(
+            MethodInvocation invocation,
+            GuardBinding binding,
+            List<GuardInvocationAttributeEnricher> enrichers
+    ) {
         Object target = invocation.getThis();
         Class<?> targetClass = target == null ? invocation.getMethod().getDeclaringClass() : AopUtils.getTargetClass(target);
         Method method = AopUtils.getMostSpecificMethod(invocation.getMethod(), targetClass);
         Map<String, Object> attributes = new LinkedHashMap<>();
         if (!binding.key().isBlank()) {
             attributes.put(BINDING_KEY_ATTRIBUTE, binding.key());
+        }
+        if (enrichers != null) {
+            for (GuardInvocationAttributeEnricher enricher : enrichers) {
+                enricher.enrich(invocation, attributes);
+            }
         }
         return new GuardInvocation(
                 binding.ruleId(),

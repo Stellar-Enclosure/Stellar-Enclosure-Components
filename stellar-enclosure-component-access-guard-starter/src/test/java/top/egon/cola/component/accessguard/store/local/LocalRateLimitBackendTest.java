@@ -25,7 +25,19 @@ class LocalRateLimitBackendTest {
 
         assertThat(decision.allowed()).isFalse();
         assertThat(decision.remainingTokens()).isEqualTo(2L);
-        assertThat(decision.retryAfter()).isEqualTo(Duration.ofSeconds(1));
+        assertThat(decision.retryAfter()).isEqualTo(Duration.ofMillis(500));
+    }
+
+    @Test
+    void smoothRefillSupportsLowBurstWithHighSustainedRate() {
+        MutableTicker ticker = new MutableTicker();
+        LocalRateLimitBackend backend = new LocalRateLimitBackend(ticker::read, 100, Duration.ofMinutes(10));
+        // capacity=20, refillTokens=60 per 1m => 1 token per second
+        assertThat(backend.acquire(request("state-v1", 20, 60, Duration.ofMinutes(1), 20)).allowed()).isTrue();
+        assertThat(backend.acquire(request("state-v1", 20, 60, Duration.ofMinutes(1), 1)).allowed()).isFalse();
+
+        ticker.advance(Duration.ofSeconds(1));
+        assertThat(backend.acquire(request("state-v1", 20, 60, Duration.ofMinutes(1), 1)).allowed()).isTrue();
     }
 
     @Test
@@ -38,14 +50,16 @@ class LocalRateLimitBackendTest {
     }
 
     @Test
-    void boundedCapacityRejectsANewBucket() {
-        LocalRateLimitBackend backend = new LocalRateLimitBackend(() -> 0L, 1, Duration.ofMinutes(10));
+    void boundedCapacityEvictsViaSampledLruWithoutThrowing() {
+        MutableTicker ticker = new MutableTicker();
+        LocalRateLimitBackend backend = new LocalRateLimitBackend(ticker::read, 1, Duration.ofMinutes(10));
         backend.acquire(request("state-v1", 1, 1, Duration.ofSeconds(1), 1));
+        ticker.advance(Duration.ofSeconds(1));
 
-        assertThatThrownBy(() -> backend.acquire(new RateLimitRequest(
-                "other", "state-v1", hash(), 1, 1, Duration.ofSeconds(1), 1)))
-                .isInstanceOf(StoreOperationException.class)
-                .hasMessageContaining("capacity");
+        RateLimitDecision next = backend.acquire(new RateLimitRequest(
+                "other", "state-v1", hash(), 1, 1, Duration.ofSeconds(1), 1));
+        assertThat(next.allowed()).isTrue();
+        assertThat(backend.size()).isLessThanOrEqualTo(1);
     }
 
     @Test

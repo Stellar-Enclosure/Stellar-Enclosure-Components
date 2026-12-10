@@ -56,8 +56,10 @@ class RedissonLogicalQuotaBackendTest {
         ArgumentCaptor<String> lua = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<List> keys = ArgumentCaptor.forClass(List.class);
         ArgumentCaptor<Object[]> arguments = ArgumentCaptor.forClass(Object[].class);
-        verify(script).eval(eq(RScript.Mode.READ_WRITE), lua.capture(), eq(RScript.ReturnType.LIST),
+        verify(script).evalSha(eq(RScript.Mode.READ_WRITE), anyString(), eq(RScript.ReturnType.LIST),
                 keys.capture(), arguments.capture());
+        verify(script).eval(eq(RScript.Mode.READ_WRITE), lua.capture(), eq(RScript.ReturnType.LIST),
+                anyList(), any(Object[].class));
         assertThat(keys.getValue()).containsExactly(
                 keyFactory.logicalQuotaState(command), keyFactory.logicalQuotaDecision(command));
         assertThat(arguments.getValue()).containsExactly(DIGEST, 1, 2, 3L, 1L, 2_000L);
@@ -79,6 +81,8 @@ class RedissonLogicalQuotaBackendTest {
 
         assertThat(decision).isEqualTo(new LogicalQuotaDecisionVO(
                 allowed, reason, 2, allowed ? 2 : 0));
+        verify(script).evalSha(eq(RScript.Mode.READ_WRITE), anyString(), eq(RScript.ReturnType.LIST),
+                anyList(), any(Object[].class));
         verify(script).eval(eq(RScript.Mode.READ_WRITE), anyString(), eq(RScript.ReturnType.LIST),
                 anyList(), any(Object[].class));
         verifyNoMoreInteractions(script);
@@ -102,6 +106,8 @@ class RedissonLogicalQuotaBackendTest {
 
         assertThat(backend.acquire(tooCostly)).isEqualTo(
                 new LogicalQuotaDecisionVO(false, Reason.EXHAUSTED, 3, 0));
+        verify(script).evalSha(eq(RScript.Mode.READ_WRITE), anyString(), eq(RScript.ReturnType.LIST),
+                anyList(), eq(DIGEST), eq(1), eq(2), eq(3L), eq(4L), eq(2_000L));
         verify(script).eval(eq(RScript.Mode.READ_WRITE), anyString(), eq(RScript.ReturnType.LIST),
                 anyList(), eq(DIGEST), eq(1), eq(2), eq(3L), eq(4L), eq(2_000L));
         verifyNoMoreInteractions(script);
@@ -123,6 +129,9 @@ class RedissonLogicalQuotaBackendTest {
                     .isInstanceOf(StoreOperationException.class)
                     .hasMessage("LOGICAL_QUOTA_STORE_INVALID_RESPONSE");
         }
+        verify(script, org.mockito.Mockito.times(invalid.length)).evalSha(
+                eq(RScript.Mode.READ_WRITE), anyString(), eq(RScript.ReturnType.LIST),
+                anyList(), any(Object[].class));
         verify(script, org.mockito.Mockito.times(invalid.length)).eval(
                 eq(RScript.Mode.READ_WRITE), anyString(), eq(RScript.ReturnType.LIST),
                 anyList(), any(Object[].class));
@@ -139,6 +148,8 @@ class RedissonLogicalQuotaBackendTest {
                 .isInstanceOf(StoreOperationException.class)
                 .hasMessage("LOGICAL_QUOTA_STORE_FAILED")
                 .hasCause(failure);
+        verify(script).evalSha(eq(RScript.Mode.READ_WRITE), anyString(), eq(RScript.ReturnType.LIST),
+                anyList(), any(Object[].class));
         verify(script).eval(eq(RScript.Mode.READ_WRITE), anyString(), eq(RScript.ReturnType.LIST),
                 anyList(), any(Object[].class));
         verifyNoMoreInteractions(script);

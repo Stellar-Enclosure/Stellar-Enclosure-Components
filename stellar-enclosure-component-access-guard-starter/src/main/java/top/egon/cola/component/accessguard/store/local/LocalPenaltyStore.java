@@ -3,16 +3,20 @@ package top.egon.cola.component.accessguard.store.local;
 import top.egon.cola.component.accessguard.store.PenaltyKey;
 import top.egon.cola.component.accessguard.store.PenaltyState;
 import top.egon.cola.component.accessguard.store.PenaltyStore;
-import top.egon.cola.component.accessguard.common.exception.StoreOperationException;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class LocalPenaltyStore implements PenaltyStore {
+
+    private static final int LRU_SAMPLE_SIZE = 8;
 
     private final Clock clock;
     private final int maxEntries;
@@ -20,7 +24,7 @@ public final class LocalPenaltyStore implements PenaltyStore {
     private final AtomicInteger entryCount = new AtomicInteger();
 
     public LocalPenaltyStore(Clock clock, int maxEntries) {
-        this.clock = java.util.Objects.requireNonNull(clock, "clock");
+        this.clock = Objects.requireNonNull(clock, "clock");
         if (maxEntries <= 0) {
             throw new IllegalArgumentException("maxEntries must be positive");
         }
@@ -55,7 +59,7 @@ public final class LocalPenaltyStore implements PenaltyStore {
             }
             if (existing != null && existing.penaltyExpiresAt != null
                     && existing.penaltyExpiresAt.isAfter(now)) {
-                return existing;
+                return existing.withLastAccess(now);
             }
             boolean currentWindow = existing != null
                     && existing.penaltyExpiresAt == null
@@ -66,7 +70,7 @@ public final class LocalPenaltyStore implements PenaltyStore {
                     ? existing.violationExpiresAt
                     : now.plus(violationTtl);
             Instant penaltyExpiresAt = violations >= threshold ? now.plus(penaltyTtl) : null;
-            return new Entry(violations, violationExpiresAt, penaltyExpiresAt);
+            return new Entry(violations, violationExpiresAt, penaltyExpiresAt, now);
         });
         return updated.toState(now);
     }
@@ -92,13 +96,44 @@ public final class LocalPenaltyStore implements PenaltyStore {
     private void reserve() {
         while (true) {
             int current = entryCount.get();
-            if (current >= maxEntries) {
-                throw new StoreOperationException("penalty store capacity exceeded");
+            if (current < maxEntries) {
+                if (entryCount.compareAndSet(current, current + 1)) {
+                    return;
+                }
+                continue;
             }
-            if (entryCount.compareAndSet(current, current + 1)) {
-                return;
+            if (evictExpired() > 0) {
+                continue;
+            }
+            if (!evictSampledLru()) {
+                if (entryCount.get() >= maxEntries) {
+                    entryCount.incrementAndGet();
+                    return;
+                }
             }
         }
+    }
+
+    private boolean evictSampledLru() {
+        PenaltyKey oldestKey = null;
+        Entry oldestEntry = null;
+        Instant oldestAccess = Instant.MAX;
+        int sampled = 0;
+        Iterator<Map.Entry<PenaltyKey, Entry>> iterator = entries.entrySet().iterator();
+        while (iterator.hasNext() && sampled < LRU_SAMPLE_SIZE) {
+            Map.Entry<PenaltyKey, Entry> candidate = iterator.next();
+            if (candidate.getValue().lastAccess().isBefore(oldestAccess)) {
+                oldestAccess = candidate.getValue().lastAccess();
+                oldestKey = candidate.getKey();
+                oldestEntry = candidate.getValue();
+            }
+            sampled++;
+        }
+        if (oldestKey != null && entries.remove(oldestKey, oldestEntry)) {
+            entryCount.decrementAndGet();
+            return true;
+        }
+        return false;
     }
 
     private static void validate(long threshold, Duration violationTtl, Duration penaltyTtl) {
@@ -113,7 +148,16 @@ public final class LocalPenaltyStore implements PenaltyStore {
         }
     }
 
-    private record Entry(long violations, Instant violationExpiresAt, Instant penaltyExpiresAt) {
+    private record Entry(
+            long violations,
+            Instant violationExpiresAt,
+            Instant penaltyExpiresAt,
+            Instant lastAccess
+    ) {
+
+        private Entry withLastAccess(Instant now) {
+            return new Entry(violations, violationExpiresAt, penaltyExpiresAt, now);
+        }
 
         private boolean expiredAt(Instant now) {
             if (penaltyExpiresAt != null) {

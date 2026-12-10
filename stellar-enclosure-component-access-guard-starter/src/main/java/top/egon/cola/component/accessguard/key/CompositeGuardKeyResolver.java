@@ -38,15 +38,13 @@ public final class CompositeGuardKeyResolver implements GuardKeyResolver {
             if (contributor == null) {
                 throw new GuardKeyResolutionException("UNKNOWN_CONTRIBUTOR");
             }
-            parts.addAll(contributor.contribute(invocation, config));
+            parts.addAll(contributor.contribute(invocation, config, configured));
         }
         if (parts.isEmpty()) {
             throw new GuardKeyResolutionException("NO_KEY_PARTS");
         }
         parts.sort(Comparator.comparingInt(GuardKeyPart::order));
-        String normalized = parts.stream()
-                .map(part -> normalize(part, config.maxPartLength()))
-                .collect(java.util.stream.Collectors.joining("|"));
+        String normalized = normalizeParts(parts, config.maxPartLength());
         GuardKeyScope scope = config.contributors().size() == 1
                 && "GLOBAL".equalsIgnoreCase(config.contributors().getFirst())
                 ? GuardKeyScope.GLOBAL
@@ -54,23 +52,52 @@ public final class CompositeGuardKeyResolver implements GuardKeyResolver {
         return new GuardKeyResolution(scope, parts, keyHasher.hash(normalized, config.hmacSecret()));
     }
 
-    private static String normalize(GuardKeyPart part, int maxPartLength) {
+    /**
+     * Canonicalizes and escapes ordered key parts into the exact wire format hashed by {@link KeyHasher}.
+     * Shared with {@code AccessListManager} so management operations always match runtime hashes.
+     */
+    public static String normalizeParts(List<GuardKeyPart> orderedParts, int maxPartLength) {
+        if (orderedParts == null || orderedParts.isEmpty()) {
+            throw new GuardKeyResolutionException("NO_KEY_PARTS");
+        }
+        StringBuilder builder = new StringBuilder(orderedParts.size() * 24);
+        for (int index = 0; index < orderedParts.size(); index++) {
+            if (index > 0) {
+                builder.append('|');
+            }
+            appendNormalized(builder, orderedParts.get(index), maxPartLength);
+        }
+        return builder.toString();
+    }
+
+    private static void appendNormalized(StringBuilder builder, GuardKeyPart part, int maxPartLength) {
         String name = part.name().trim();
         String value = part.value().trim();
         if (name.length() > maxPartLength || value.length() > maxPartLength
                 || containsControl(name) || containsControl(value)) {
             throw new GuardKeyResolutionException("invalid key part");
         }
-        return escape(name) + "=" + escape(value);
+        appendEscaped(builder, name);
+        builder.append('=');
+        appendEscaped(builder, value);
     }
 
     private static boolean containsControl(String value) {
-        return value.codePoints().anyMatch(Character::isISOControl);
+        for (int index = 0; index < value.length(); index++) {
+            if (Character.isISOControl(value.charAt(index))) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    private static String escape(String value) {
-        return value.replace("\\", "\\\\")
-                .replace("|", "\\|")
-                .replace("=", "\\=");
+    private static void appendEscaped(StringBuilder builder, String value) {
+        for (int index = 0; index < value.length(); index++) {
+            char ch = value.charAt(index);
+            if (ch == '\\' || ch == '|' || ch == '=') {
+                builder.append('\\');
+            }
+            builder.append(ch);
+        }
     }
 }

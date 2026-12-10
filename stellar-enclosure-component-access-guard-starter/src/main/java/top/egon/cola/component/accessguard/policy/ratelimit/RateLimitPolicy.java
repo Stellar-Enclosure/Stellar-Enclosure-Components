@@ -10,6 +10,11 @@ import top.egon.cola.component.accessguard.store.RateLimitBackend;
 import top.egon.cola.component.accessguard.store.RateLimitDecision;
 import top.egon.cola.component.accessguard.store.RateLimitRequest;
 
+import java.time.Duration;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+
 public final class RateLimitPolicy implements GuardPolicy {
 
     private final RateLimitBackend backend;
@@ -29,7 +34,21 @@ public final class RateLimitPolicy implements GuardPolicy {
         if (!config.enabled()) {
             return PolicyResult.pass();
         }
-        RateLimitDecision decision = backend.acquire(new RateLimitRequest(
+        RateLimitDecision decision = backend.acquire(toRequest(context, config));
+        return toResult(decision);
+    }
+
+    @Override
+    public CompletionStage<PolicyResult> evaluateAsync(GuardContext context, AdmissionConfig admission) {
+        AdmissionConfig.RateLimitConfig config = admission.rateLimit();
+        if (!config.enabled()) {
+            return CompletableFuture.completedFuture(PolicyResult.pass());
+        }
+        return backend.acquireAsync(toRequest(context, config)).thenApply(RateLimitPolicy::toResult);
+    }
+
+    private static RateLimitRequest toRequest(GuardContext context, AdmissionConfig.RateLimitConfig config) {
+        return new RateLimitRequest(
                 context.ruleId(),
                 context.stateVersion(),
                 context.keyHash(),
@@ -37,13 +56,16 @@ public final class RateLimitPolicy implements GuardPolicy {
                 config.capacity(),
                 config.refillTokens(),
                 config.refillPeriod(),
-                config.requestedTokens()));
+                config.requestedTokens());
+    }
+
+    private static PolicyResult toResult(RateLimitDecision decision) {
         return decision.allowed()
-                ? new PolicyResult(true, GuardDecision.PASS, java.util.Set.of(),
-                        java.time.Duration.ZERO, decision.remainingTokens())
+                ? new PolicyResult(true, GuardDecision.PASS, Set.of(),
+                Duration.ZERO, decision.remainingTokens())
                 : PolicyResult.reject(
-                        GuardDecision.RATE_LIMITED,
-                        decision.retryAfter(),
-                        decision.remainingTokens());
+                GuardDecision.RATE_LIMITED,
+                decision.retryAfter(),
+                decision.remainingTokens());
     }
 }

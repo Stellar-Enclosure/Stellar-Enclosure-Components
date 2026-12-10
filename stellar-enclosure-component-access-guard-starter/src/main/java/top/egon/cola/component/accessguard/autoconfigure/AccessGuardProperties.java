@@ -102,6 +102,16 @@ public class AccessGuardProperties {
         private String keyPrefix = "egon:access-guard";
 
         private String application = "";
+
+        private Duration idleTtl = Duration.ofMinutes(10);
+
+        private boolean listCacheEnabled = false;
+
+        private Duration listCacheTtl = Duration.ofSeconds(15);
+
+        private int listCacheMaxEntries = 10_000;
+
+        private boolean dynamicPlansEnabled = false;
     }
 
     @Getter
@@ -236,6 +246,8 @@ public class AccessGuardProperties {
         private String fallbackMethod = "";
 
         private String returnJson = "";
+
+        private boolean handleBusinessException = false;
     }
 
     @Getter
@@ -251,10 +263,6 @@ public class AccessGuardProperties {
         private FailurePolicy penaltyStore = FailurePolicy.LOCAL_FALLBACK;
 
         private FailurePolicy rateLimitBackend = FailurePolicy.LOCAL_FALLBACK;
-
-        private FailurePolicy execution = FailurePolicy.FAIL_CLOSED;
-
-        private FailurePolicy observability = FailurePolicy.FAIL_OPEN;
     }
 
     @Getter

@@ -33,8 +33,6 @@ public record FailurePolicies(Map<FailurePoint, FailurePolicy> policies) {
         policies.put(FailurePoint.ALLOW_LIST_STORE, FailurePolicy.FAIL_CLOSED);
         policies.put(FailurePoint.PENALTY_STORE, FailurePolicy.LOCAL_FALLBACK);
         policies.put(FailurePoint.RATE_LIMIT_BACKEND, FailurePolicy.LOCAL_FALLBACK);
-        policies.put(FailurePoint.EXECUTION, FailurePolicy.FAIL_CLOSED);
-        policies.put(FailurePoint.OBSERVABILITY, FailurePolicy.FAIL_OPEN);
         return new FailurePolicies(policies);
     }
 

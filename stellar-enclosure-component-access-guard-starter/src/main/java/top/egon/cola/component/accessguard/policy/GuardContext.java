@@ -1,5 +1,7 @@
 package top.egon.cola.component.accessguard.policy;
 
+import top.egon.cola.component.accessguard.common.util.GuardHashes;
+
 import java.util.Set;
 
 public record GuardContext(
@@ -7,7 +9,8 @@ public record GuardContext(
         long planVersion,
         String stateVersion,
         String keyHash,
-        Set<GuardPolicyType> bypassedPolicies
+        Set<GuardPolicyType> bypassedPolicies,
+        String clientIp
 ) {
 
     public GuardContext {
@@ -20,20 +23,39 @@ public record GuardContext(
         if (stateVersion == null || stateVersion.isBlank()) {
             throw new IllegalArgumentException("stateVersion must not be blank");
         }
-        if (keyHash == null || !keyHash.matches("[0-9a-f]{64}")) {
-            throw new IllegalArgumentException("keyHash must be a lowercase SHA-256 value");
-        }
+        GuardHashes.requireSha256Hex(keyHash);
         ruleId = ruleId.trim();
         stateVersion = stateVersion.trim();
         bypassedPolicies = bypassedPolicies == null ? Set.of() : Set.copyOf(bypassedPolicies);
+        clientIp = (clientIp == null || clientIp.isBlank()) ? null : clientIp.trim();
+    }
+
+    public GuardContext(
+            String ruleId,
+            long planVersion,
+            String stateVersion,
+            String keyHash,
+            Set<GuardPolicyType> bypassedPolicies
+    ) {
+        this(ruleId, planVersion, stateVersion, keyHash, bypassedPolicies, null);
     }
 
     public static GuardContext forPolicy(String ruleId, long planVersion, String stateVersion, String keyHash) {
-        return new GuardContext(ruleId, planVersion, stateVersion, keyHash, Set.of());
+        return new GuardContext(ruleId, planVersion, stateVersion, keyHash, Set.of(), null);
+    }
+
+    public static GuardContext forPolicy(
+            String ruleId,
+            long planVersion,
+            String stateVersion,
+            String keyHash,
+            String clientIp
+    ) {
+        return new GuardContext(ruleId, planVersion, stateVersion, keyHash, Set.of(), clientIp);
     }
 
     public GuardContext withBypassedPolicies(Set<GuardPolicyType> policies) {
-        return new GuardContext(ruleId, planVersion, stateVersion, keyHash, policies);
+        return new GuardContext(ruleId, planVersion, stateVersion, keyHash, policies, clientIp);
     }
 
     @Override

@@ -9,6 +9,8 @@ import top.egon.cola.component.accessguard.policy.PolicyResult;
 import top.egon.cola.component.accessguard.store.AllowListStore;
 
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 public final class AllowListPolicy implements GuardPolicy {
 
@@ -29,7 +31,23 @@ public final class AllowListPolicy implements GuardPolicy {
         if (!config.enabled()) {
             return PolicyResult.pass();
         }
-        boolean member = store.contains(context.ruleId(), config.dataVersion(), context.keyHash());
+        boolean member = store.containsEffective(
+                context.ruleId(), config.dataVersion(), context.keyHash(), context.clientIp());
+        return decide(config, member);
+    }
+
+    @Override
+    public CompletionStage<PolicyResult> evaluateAsync(GuardContext context, AdmissionConfig admission) {
+        AdmissionConfig.AllowListConfig config = admission.allowList();
+        if (!config.enabled()) {
+            return CompletableFuture.completedFuture(PolicyResult.pass());
+        }
+        return store.containsEffectiveAsync(
+                        context.ruleId(), config.dataVersion(), context.keyHash(), context.clientIp())
+                .thenApply(member -> decide(config, Boolean.TRUE.equals(member)));
+    }
+
+    private static PolicyResult decide(AdmissionConfig.AllowListConfig config, boolean member) {
         if (config.mode() == AllowListMode.GATE) {
             return member ? PolicyResult.pass() : PolicyResult.reject(GuardDecision.ALLOW_LIST_MISS);
         }

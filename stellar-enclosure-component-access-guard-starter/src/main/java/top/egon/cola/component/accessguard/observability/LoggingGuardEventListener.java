@@ -17,11 +17,12 @@ public final class LoggingGuardEventListener implements GuardEventListener {
         if (!event.loggingEnabled()) {
             return;
         }
-        Map<String, Object> fields = fields(event);
         if (event.outcome().failure() == null) {
-            LOGGER.debug("Access Guard outcome {}", fields);
-        } else {
-            LOGGER.warn("Access Guard outcome {}", fields);
+            if (LOGGER.isDebugEnabled()) {
+                LOGGER.debug("Access Guard outcome {}", fields(event));
+            }
+        } else if (LOGGER.isWarnEnabled()) {
+            LOGGER.warn("Access Guard outcome {}", fields(event));
         }
     }
 

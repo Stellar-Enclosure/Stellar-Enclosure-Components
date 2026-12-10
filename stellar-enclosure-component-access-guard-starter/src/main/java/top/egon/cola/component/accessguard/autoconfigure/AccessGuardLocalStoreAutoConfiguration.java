@@ -63,10 +63,14 @@ public class AccessGuardLocalStoreAutoConfiguration {
     @ConditionalOnMissingBean
     public LocalStateCleaner accessGuardLocalStateCleaner(
             AccessGuardProperties properties,
+            LocalDenyListStore denyListStore,
+            LocalAllowListStore allowListStore,
             LocalPenaltyStore penaltyStore,
             LocalRateLimitBackend rateLimitBackend
     ) {
         List<Runnable> actions = new java.util.ArrayList<>();
+        actions.add(denyListStore::evictExpired);
+        actions.add(allowListStore::evictExpired);
         actions.add(penaltyStore::evictExpired);
         actions.add(rateLimitBackend::evictExpired);
         return new LocalStateCleaner(

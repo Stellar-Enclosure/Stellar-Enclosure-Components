@@ -6,14 +6,19 @@ import jakarta.validation.Validator;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.validation.autoconfigure.ValidationAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import top.egon.cola.component.accessguard.adapter.aop.GuardBindingResolver;
+import top.egon.cola.component.accessguard.adapter.aop.GuardInvocationAttributeEnricher;
 import top.egon.cola.component.accessguard.adapter.programmatic.DefaultAccessGuardClient;
+import top.egon.cola.component.accessguard.adapter.programmatic.DefaultAccessListManager;
 import top.egon.cola.component.accessguard.api.AccessGuardClient;
+import top.egon.cola.component.accessguard.api.AccessListManager;
 import top.egon.cola.component.accessguard.core.GuardAdmissionPipeline;
 import top.egon.cola.component.accessguard.core.DefaultGuardEngine;
 import top.egon.cola.component.accessguard.core.GuardExecutionCoordinator;
@@ -41,6 +46,7 @@ import top.egon.cola.component.accessguard.key.KeyHasher;
 import top.egon.cola.component.accessguard.key.TrustedProxyMatcher;
 import top.egon.cola.component.accessguard.key.contributor.ArgumentKeyContributor;
 import top.egon.cola.component.accessguard.key.contributor.AttributeKeyContributor;
+import top.egon.cola.component.accessguard.key.contributor.BindingKeyContributor;
 import top.egon.cola.component.accessguard.key.contributor.ClientIpKeyContributor;
 import top.egon.cola.component.accessguard.key.contributor.GlobalKeyContributor;
 import top.egon.cola.component.accessguard.key.contributor.GuardKeyContributor;
@@ -56,6 +62,7 @@ import top.egon.cola.component.accessguard.policy.penalty.PenaltyService;
 import top.egon.cola.component.accessguard.policy.ratelimit.RateLimitPolicy;
 import top.egon.cola.component.accessguard.observability.GuardEventPublisher;
 import top.egon.cola.component.accessguard.store.AllowListStore;
+import top.egon.cola.component.accessguard.store.CombinedPenaltyRateLimitBackend;
 import top.egon.cola.component.accessguard.store.DenyListStore;
 import top.egon.cola.component.accessguard.store.PenaltyStore;
 import top.egon.cola.component.accessguard.store.RateLimitBackend;
@@ -64,6 +71,7 @@ import top.egon.cola.component.accessguard.store.local.LocalPenaltyStore;
 import top.egon.cola.component.accessguard.store.local.LocalRateLimitBackend;
 import top.egon.cola.component.common.core.validation.ValidationUtils;
 
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 
@@ -167,6 +175,12 @@ public class AccessGuardCoreAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    public BindingKeyContributor accessGuardBindingKeyContributor() {
+        return new BindingKeyContributor();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
     public KeyHasher accessGuardKeyHasher() {
         return new HmacSha256KeyHasher();
     }
@@ -200,8 +214,8 @@ public class AccessGuardCoreAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public PenaltyBoxPolicy accessGuardPenaltyBoxPolicy(PenaltyStore store) {
-        return new PenaltyBoxPolicy(store);
+    public PenaltyBoxPolicy accessGuardPenaltyBoxPolicy(PenaltyStore store, ObjectProvider<Clock> clockProvider) {
+        return new PenaltyBoxPolicy(store, clockProvider.getIfAvailable(Clock::systemUTC));
     }
 
     @Bean
@@ -229,10 +243,12 @@ public class AccessGuardCoreAutoConfiguration {
     @Bean("accessGuardLocalPolicies")
     public Map<GuardPolicyType, GuardPolicy> accessGuardLocalPolicies(
             LocalPenaltyStore penaltyStore,
-            LocalRateLimitBackend rateLimitBackend
+            LocalRateLimitBackend rateLimitBackend,
+            ObjectProvider<Clock> clockProvider
     ) {
+        Clock clock = clockProvider.getIfAvailable(Clock::systemUTC);
         return Map.of(
-                GuardPolicyType.PENALTY_BOX, new PenaltyBoxPolicy(penaltyStore),
+                GuardPolicyType.PENALTY_BOX, new PenaltyBoxPolicy(penaltyStore, clock),
                 GuardPolicyType.RATE_LIMIT, new RateLimitPolicy(rateLimitBackend));
     }
 
@@ -245,6 +261,8 @@ public class AccessGuardCoreAutoConfiguration {
             @Qualifier("accessGuardLocalPolicies") Map<GuardPolicyType, GuardPolicy> localPolicies,
             FailurePolicyResolver failurePolicyResolver,
             PenaltyService penaltyService,
+            LocalPenaltyStore localPenaltyStore,
+            ObjectProvider<CombinedPenaltyRateLimitBackend> combinedBackendProvider,
             AccessGuardProperties properties
     ) {
         return new GuardAdmissionPipeline(
@@ -254,6 +272,8 @@ public class AccessGuardCoreAutoConfiguration {
                 localPolicies,
                 failurePolicyResolver,
                 penaltyService,
+                new DefaultPenaltyService(localPenaltyStore),
+                combinedBackendProvider.getIfAvailable(),
                 System::nanoTime,
                 properties.getStorage().name(),
                 properties.getEngine().name());
@@ -319,6 +339,31 @@ public class AccessGuardCoreAutoConfiguration {
     @ConditionalOnMissingBean
     public AccessGuardClient accessGuardClient(GuardEngine engine) {
         return new DefaultAccessGuardClient(engine);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public AccessListManager accessGuardListManager(
+            DenyListStore denyListStore,
+            AllowListStore allowListStore,
+            KeyHasher keyHasher,
+            AccessGuardProperties properties
+    ) {
+        return new DefaultAccessListManager(denyListStore, allowListStore, keyHasher, properties);
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = {
+            "org.springframework.web.context.request.RequestContextHolder",
+            "jakarta.servlet.http.HttpServletRequest"
+    })
+    static class ServletEnricherConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean(name = "accessGuardServletInvocationEnricher")
+        GuardInvocationAttributeEnricher accessGuardServletInvocationEnricher() {
+            return new top.egon.cola.component.accessguard.adapter.aop.ServletGuardInvocationEnricher();
+        }
     }
 
     @Bean

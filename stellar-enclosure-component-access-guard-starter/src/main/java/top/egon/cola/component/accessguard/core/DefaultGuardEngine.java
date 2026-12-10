@@ -1,6 +1,7 @@
 package top.egon.cola.component.accessguard.core;
 
 import java.util.Objects;
+import java.util.concurrent.CompletionStage;
 
 public final class DefaultGuardEngine implements GuardEngine {
 
@@ -26,6 +27,13 @@ public final class DefaultGuardEngine implements GuardEngine {
     public PreparedGuardExecution prepare(GuardInvocation invocation) {
         GuardAdmission admission = admissionPipeline.evaluate(Objects.requireNonNull(invocation, "invocation"));
         return executionCoordinator.prepare(invocation, admission);
+    }
+
+    @Override
+    public CompletionStage<PreparedGuardExecution> prepareAsync(GuardInvocation invocation) {
+        GuardInvocation nonNull = Objects.requireNonNull(invocation, "invocation");
+        return admissionPipeline.evaluateAsync(nonNull)
+                .thenApply(admission -> executionCoordinator.prepare(nonNull, admission));
     }
 
     @Override

@@ -1,11 +1,8 @@
 package top.egon.cola.component.accessguard.store.redisson;
 
-import lombok.NonNull;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
-import org.redisson.client.codec.StringCodec;
 import top.egon.cola.component.accessguard.common.exception.StoreOperationException;
 import top.egon.cola.component.accessguard.store.LogicalQuotaAcquireCommand;
 import top.egon.cola.component.accessguard.store.LogicalQuotaBackend;
@@ -17,7 +14,6 @@ import java.util.Objects;
 
 /** Atomic hard-quota admission, separate from physical rate limiting and its fallback policies. */
 @Slf4j
-@RequiredArgsConstructor
 public final class RedissonLogicalQuotaBackend implements LogicalQuotaBackend {
 
     private static final long MAX_EXACT_LUA_INTEGER = 9_007_199_254_740_991L;
@@ -152,11 +148,13 @@ public final class RedissonLogicalQuotaBackend implements LogicalQuotaBackend {
             return {allowed, reason, remaining, allowed == 1 and attempt or 0}
             """;
 
-    @NonNull
-    private final RedissonClient client;
-
-    @NonNull
+    private final RedissonScriptExecutor scriptExecutor;
     private final AccessGuardRedisKeyFactory keyFactory;
+
+    public RedissonLogicalQuotaBackend(RedissonClient client, AccessGuardRedisKeyFactory keyFactory) {
+        this.scriptExecutor = new RedissonScriptExecutor(Objects.requireNonNull(client, "client"));
+        this.keyFactory = Objects.requireNonNull(keyFactory, "keyFactory");
+    }
 
     @Override
     public LogicalQuotaDecisionVO acquire(LogicalQuotaAcquireCommand command) {
@@ -177,22 +175,17 @@ public final class RedissonLogicalQuotaBackend implements LogicalQuotaBackend {
         if (stateKey.equals(decisionKey)) {
             throw new StoreOperationException("LOGICAL_QUOTA_STORE_INVALID_KEYS");
         }
-        try {
-            Object result = client.getScript(StringCodec.INSTANCE).eval(
-                    RScript.Mode.READ_WRITE,
-                    ACQUIRE_SCRIPT,
-                    RScript.ReturnType.LIST,
-                    List.of(stateKey, decisionKey),
-                    command.requestDigest(), command.attempt(), command.maxAttempts(),
-                    command.capacity(), command.cost(), windowMillis);
-            LogicalQuotaDecisionVO decision = decode(result, command);
-            log.debug("Logical quota admission allowed={} reason={}", decision.allowed(), decision.reason());
-            return decision;
-        } catch (StoreOperationException exception) {
-            throw exception;
-        } catch (RuntimeException exception) {
-            throw new StoreOperationException("LOGICAL_QUOTA_STORE_FAILED", exception);
-        }
+        Object result = scriptExecutor.eval(
+                RScript.Mode.READ_WRITE,
+                ACQUIRE_SCRIPT,
+                RScript.ReturnType.LIST,
+                List.of(stateKey, decisionKey),
+                "LOGICAL_QUOTA_STORE_FAILED",
+                command.requestDigest(), command.attempt(), command.maxAttempts(),
+                command.capacity(), command.cost(), windowMillis);
+        LogicalQuotaDecisionVO decision = decode(result, command);
+        log.debug("Logical quota admission allowed={} reason={}", decision.allowed(), decision.reason());
+        return decision;
     }
 
     private LogicalQuotaDecisionVO decode(Object result, LogicalQuotaAcquireCommand command) {

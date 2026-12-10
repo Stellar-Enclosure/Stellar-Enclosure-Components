@@ -74,7 +74,8 @@ public record AdmissionConfig(
     public enum RateLimitAlgorithm implements EgonEnum {
         TOKEN_BUCKET(0, "TOKEN_BUCKET"),
         LEAKY_BUCKET(1, "LEAKY_BUCKET"),
-        SLIDING_WINDOW(2, "SLIDING_WINDOW");
+        SLIDING_WINDOW(2, "SLIDING_WINDOW"),
+        SLIDING_WINDOW_COUNTER(3, "SLIDING_WINDOW_COUNTER");
 
         private final int code;
 

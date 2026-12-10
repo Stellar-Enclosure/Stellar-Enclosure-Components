@@ -35,13 +35,18 @@ public record ExecutionConfig(
     public record RejectionConfig(
             RejectionMode mode,
             String fallbackMethod,
-            String returnJson
+            String returnJson,
+            boolean handleBusinessException
     ) {
 
         public RejectionConfig {
             mode = Objects.requireNonNull(mode, "mode");
             fallbackMethod = fallbackMethod == null ? "" : fallbackMethod;
             returnJson = returnJson == null ? "" : returnJson;
+        }
+
+        public RejectionConfig(RejectionMode mode, String fallbackMethod, String returnJson) {
+            this(mode, fallbackMethod, returnJson, false);
         }
     }
 }

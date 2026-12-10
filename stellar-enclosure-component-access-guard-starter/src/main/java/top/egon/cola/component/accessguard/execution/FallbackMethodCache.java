@@ -10,16 +10,16 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class FallbackMethodCache {
 
-    private final Map<CacheKey, Binding> bindings = new LinkedHashMap<>();
+    private final Map<CacheKey, Binding> bindings = new ConcurrentHashMap<>();
 
-    public synchronized MethodHandle validateAndCache(Executable executable, String fallbackName) {
+    public MethodHandle validateAndCache(Executable executable, String fallbackName) {
         if (!(executable instanceof Method method)) {
             throw new IllegalArgumentException("constructors do not support fallback");
         }
@@ -27,16 +27,11 @@ public final class FallbackMethodCache {
             throw new IllegalArgumentException("fallback method must not be blank");
         }
         CacheKey key = new CacheKey(executable, fallbackName.trim());
-        Binding existing = bindings.get(key);
-        if (existing != null) {
-            return existing.handle();
-        }
-        Binding binding = resolve(method, fallbackName.trim());
-        bindings.put(key, binding);
+        Binding binding = bindings.computeIfAbsent(key, ignored -> resolve(method, key.fallbackName()));
         return binding.handle();
     }
 
-    public synchronized Optional<MethodHandle> lookup(Executable executable, String fallbackName) {
+    public Optional<MethodHandle> lookup(Executable executable, String fallbackName) {
         if (fallbackName == null) {
             return Optional.empty();
         }
@@ -44,10 +39,14 @@ public final class FallbackMethodCache {
         return binding == null ? Optional.empty() : Optional.of(binding.handle());
     }
 
-    synchronized Binding binding(Executable executable, String fallbackName) {
-        CacheKey key = new CacheKey(executable, fallbackName == null ? "" : fallbackName.trim());
+    Binding binding(Executable executable, String fallbackName) {
+        String trimmed = fallbackName == null ? "" : fallbackName.trim();
+        CacheKey key = new CacheKey(executable, trimmed);
         Binding binding = bindings.get(key);
         if (binding == null) {
+            if (executable instanceof Method method && !trimmed.isBlank()) {
+                return bindings.computeIfAbsent(key, ignored -> resolve(method, trimmed));
+            }
             throw new IllegalStateException("fallback was not validated: " + key.fallbackName());
         }
         return binding;

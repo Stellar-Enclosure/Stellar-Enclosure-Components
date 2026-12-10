@@ -61,6 +61,12 @@ public final class PreparedGuardExecution {
         return rejectionResolver.resolve(failureFactory.create(decision, code));
     }
 
+    public GuardOutcome recordFailure(GuardDecision decision, String code) {
+        GuardOutcome outcome = failureFactory.create(decision, code);
+        finalizer.finish(outcome);
+        return outcome;
+    }
+
     public GuardExecutionResult<Object> complete(Object value) {
         return completionResolver.complete(value);
     }

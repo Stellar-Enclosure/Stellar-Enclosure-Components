@@ -2,12 +2,12 @@ package top.egon.cola.component.accessguard.core;
 
 import top.egon.cola.component.accessguard.common.exception.AccessGuardRejectedException;
 import top.egon.cola.component.accessguard.common.exception.ExecutorRejectedException;
+import top.egon.cola.component.accessguard.common.exception.TimeLimitExceededException;
+import top.egon.cola.component.accessguard.core.plan.ExecutionConfig;
 import top.egon.cola.component.accessguard.execution.RejectionHandler;
 import top.egon.cola.component.accessguard.execution.RejectionMode;
 import top.egon.cola.component.accessguard.execution.TimeLimitMode;
-import top.egon.cola.component.accessguard.common.exception.TimeLimitExceededException;
 import top.egon.cola.component.accessguard.execution.TimeLimiter;
-import top.egon.cola.component.accessguard.core.plan.ExecutionConfig;
 import top.egon.cola.component.accessguard.observability.GuardEventPublisher;
 import top.egon.cola.component.accessguard.observability.GuardInvocationFinalizer;
 
@@ -80,7 +80,14 @@ public final class GuardExecutionCoordinator {
         } catch (AccessGuardRejectedException exception) {
             prepared.finish(exception.outcome());
             throw exception;
+        } catch (Error error) {
+            prepared.recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION");
+            throw error;
         } catch (Throwable throwable) {
+            if (!prepared.execution().rejection().handleBusinessException()) {
+                prepared.recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION");
+                throw throwable;
+            }
             return resolveAndFinish(prepared, () -> prepared.resolveFailure(
                     GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION"));
         }
@@ -129,7 +136,8 @@ public final class GuardExecutionCoordinator {
                     rejected.engine(),
                     elapsed(startedAt),
                     rejected.retryAfter(),
-                    rejected.failure());
+                    rejected.failure(),
+                    rejected.remainingTokens());
             return new GuardExecutionResult<>(value, resolved);
         } catch (AccessGuardRejectedException exception) {
             throw exception;
@@ -145,8 +153,9 @@ public final class GuardExecutionCoordinator {
                     rejected.engine(),
                     elapsed(startedAt),
                     rejected.retryAfter(),
-                    new GuardFailure("EXECUTION", "REJECTION_RESOLUTION_FAILED"));
-            throw new AccessGuardRejectedException(failed);
+                    new GuardFailure("EXECUTION", "REJECTION_RESOLUTION_FAILED"),
+                    rejected.remainingTokens());
+            throw new AccessGuardRejectedException(failed, throwable);
         }
     }
 
@@ -167,7 +176,8 @@ public final class GuardExecutionCoordinator {
                 admission.engine(),
                 elapsed(startedAt),
                 Duration.ZERO,
-                new GuardFailure("EXECUTION", code));
+                new GuardFailure("EXECUTION", code),
+                admission.remainingTokens());
     }
 
     private GuardOutcome withElapsed(GuardOutcome outcome, long startedAt) {
@@ -182,7 +192,8 @@ public final class GuardExecutionCoordinator {
                 outcome.engine(),
                 elapsed(startedAt),
                 outcome.retryAfter(),
-                outcome.failure());
+                outcome.failure(),
+                outcome.remainingTokens());
     }
 
     private Duration elapsed(long startedAt) {

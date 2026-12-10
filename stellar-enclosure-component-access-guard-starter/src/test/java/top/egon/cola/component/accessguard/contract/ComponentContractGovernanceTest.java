@@ -214,8 +214,8 @@ class ComponentContractGovernanceTest {
         assertThat(codes(GuardPolicyType.class)).containsExactly(0, 1, 2, 3);
         assertThat(codes(GuardResolution.class)).containsExactly(0, 1, 2, 3, 4, 5, 6);
         assertThat(codes(GuardDecision.class)).containsExactly(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
-        assertThat(codes(AdmissionConfig.RateLimitAlgorithm.class)).containsExactly(0, 1, 2);
-        assertThat(codes(FailurePoint.class)).containsExactly(0, 1, 2, 3, 4, 5, 6);
+        assertThat(codes(AdmissionConfig.RateLimitAlgorithm.class)).containsExactly(0, 1, 2, 3);
+        assertThat(codes(FailurePoint.class)).containsExactly(0, 1, 2, 3, 4);
         assertThat(GuardEntryType.values()).extracting(GuardEntryType::name)
                 .containsExactly("AOP", "PROGRAMMATIC");
         assertThat(invoke(GuardEntryType.class, GuardEntryType.AOP, "getMessage"))

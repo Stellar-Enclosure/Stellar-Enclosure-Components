@@ -62,13 +62,14 @@ class LocalPenaltyStoreTest {
     }
 
     @Test
-    void rejectsNewEntryWhenBoundedCapacityIsFull() {
-        LocalPenaltyStore store = new LocalPenaltyStore(new MutableClock(INSTANT), 1);
+    void evictsViaSampledLruWhenBoundedCapacityIsFull() {
+        MutableClock clock = new MutableClock(INSTANT);
+        LocalPenaltyStore store = new LocalPenaltyStore(clock, 1);
         store.recordViolation(key("first"), 3, ONE_MINUTE, TEN_MINUTES);
+        clock.advance(Duration.ofSeconds(1));
 
-        assertThatThrownBy(() -> store.recordViolation(key("second"), 3, ONE_MINUTE, TEN_MINUTES))
-                .isInstanceOf(StoreOperationException.class)
-                .hasMessageContaining("capacity");
+        assertThat(store.recordViolation(key("second"), 3, ONE_MINUTE, TEN_MINUTES).violations()).isEqualTo(1L);
+        assertThat(store.size()).isLessThanOrEqualTo(1);
     }
 
     @Test

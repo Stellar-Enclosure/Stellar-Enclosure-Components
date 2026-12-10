@@ -22,7 +22,6 @@ class DefaultFailurePolicyResolverTest {
         assertThat(policies.policyFor(FailurePoint.ALLOW_LIST_STORE)).isEqualTo(FailurePolicy.FAIL_CLOSED);
         assertThat(policies.policyFor(FailurePoint.PENALTY_STORE)).isEqualTo(FailurePolicy.LOCAL_FALLBACK);
         assertThat(policies.policyFor(FailurePoint.RATE_LIMIT_BACKEND)).isEqualTo(FailurePolicy.LOCAL_FALLBACK);
-        assertThat(policies.policyFor(FailurePoint.OBSERVABILITY)).isEqualTo(FailurePolicy.FAIL_OPEN);
     }
 
     @Test

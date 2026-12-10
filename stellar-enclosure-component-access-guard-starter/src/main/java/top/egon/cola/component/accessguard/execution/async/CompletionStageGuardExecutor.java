@@ -10,8 +10,8 @@ import top.egon.cola.component.accessguard.core.plan.ExecutionConfig;
 import top.egon.cola.component.accessguard.execution.TimeLimitMode;
 
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -28,17 +28,30 @@ public final class CompletionStageGuardExecutor {
     }
 
     public <T> CompletionStage<T> guard(GuardInvocation invocation) {
-        PreparedGuardExecution prepared;
+        Objects.requireNonNull(invocation, "invocation");
+        CompletionStage<PreparedGuardExecution> preparedStage;
         try {
-            prepared = engine.prepare(Objects.requireNonNull(invocation, "invocation"));
+            preparedStage = engine.prepareAsync(invocation);
+            if (preparedStage == null) {
+                preparedStage = CompletableFuture.completedFuture(engine.prepare(invocation));
+            }
         } catch (Throwable throwable) {
             return CompletableFuture.failedFuture(throwable);
         }
+        return preparedStage.thenCompose(prepared -> {
+            PreparedGuardExecution effective = prepared != null ? prepared : engine.prepare(invocation);
+            return executePrepared(invocation, effective);
+        });
+    }
+
+    private <T> CompletionStage<T> executePrepared(
+            GuardInvocation invocation,
+            PreparedGuardExecution prepared
+    ) {
+        prepared.stage("admission", prepared.admission());
         if (!prepared.admitted()) {
-            prepared.stage("admission", prepared.admission());
             return resolve(prepared, prepared::resolveAdmission);
         }
-        prepared.stage("admission", prepared.admission());
 
         CompletionStage<?> source;
         try {
@@ -47,32 +60,45 @@ public final class CompletionStageGuardExecutor {
                 throw new IllegalStateException("CompletionStage method returned " + typeName(value));
             }
             source = applyTimeout(stage, prepared.execution().timeLimit());
+        } catch (Error error) {
+            prepared.recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION");
+            return CompletableFuture.failedFuture(error);
         } catch (Throwable throwable) {
-            return resolve(prepared, () -> prepared.resolveFailure(
-                    GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION"));
+            return handleBusinessFailure(prepared, throwable);
         }
 
         CompletionStage<CompletionStage<T>> composed = source.handle((value, failure) -> {
-                    if (failure == null) {
-                        return CompletionStageGuardExecutor.<T>completed(prepared, prepared.complete(value));
-                    }
-                    Throwable cause = unwrap(failure);
-                    if (cause instanceof CancellationException) {
-                        prepared.cancel();
-                        return CompletableFuture.<T>failedFuture(cause);
-                    }
-                    if (cause instanceof AccessGuardRejectedException rejected) {
-                        prepared.finish(rejected.outcome());
-                        return CompletableFuture.<T>failedFuture(cause);
-                    }
-                    if (cause instanceof TimeoutException) {
-                        return CompletionStageGuardExecutor.<T>resolve(prepared, () -> prepared.resolveFailure(
-                                GuardDecision.TIME_LIMIT_EXCEEDED, "TIME_LIMIT_EXCEEDED"));
-                    }
-                    return CompletionStageGuardExecutor.<T>resolve(prepared, () -> prepared.resolveFailure(
-                            GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION"));
-                });
+            if (failure == null) {
+                return CompletionStageGuardExecutor.<T>completed(prepared, prepared.complete(value));
+            }
+            Throwable cause = unwrap(failure);
+            if (cause instanceof CancellationException) {
+                prepared.cancel();
+                return CompletableFuture.<T>failedFuture(cause);
+            }
+            if (cause instanceof AccessGuardRejectedException rejected) {
+                prepared.finish(rejected.outcome());
+                return CompletableFuture.<T>failedFuture(cause);
+            }
+            if (cause instanceof TimeoutException) {
+                return CompletionStageGuardExecutor.<T>resolve(prepared, () -> prepared.resolveFailure(
+                        GuardDecision.TIME_LIMIT_EXCEEDED, "TIME_LIMIT_EXCEEDED"));
+            }
+            return handleBusinessFailure(prepared, cause);
+        });
         return composed.thenCompose(Function.identity());
+    }
+
+    private static <T> CompletionStage<T> handleBusinessFailure(
+            PreparedGuardExecution prepared,
+            Throwable cause
+    ) {
+        if (cause instanceof Error || !prepared.execution().rejection().handleBusinessException()) {
+            prepared.recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION");
+            return CompletableFuture.failedFuture(cause);
+        }
+        return resolve(prepared, () -> prepared.resolveFailure(
+                GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION"));
     }
 
     private static CompletionStage<?> applyTimeout(

@@ -1,6 +1,7 @@
 package top.egon.cola.component.accessguard.core.plan;
 
 import top.egon.cola.component.accessguard.core.failure.FailurePoint;
+import top.egon.cola.component.accessguard.core.failure.FailurePolicy;
 import top.egon.cola.component.accessguard.execution.RejectionMode;
 import top.egon.cola.component.accessguard.execution.FallbackMethodCache;
 import top.egon.cola.component.accessguard.execution.JsonRejectValueParser;
@@ -76,7 +77,13 @@ public final class GuardPlanValidator extends BaseValidator {
             throw new IllegalArgumentException("RETURN_JSON requires returnJson");
         }
         for (FailurePoint point : FailurePoint.values()) {
-            plan.failurePolicies().policyFor(point);
+            FailurePolicy policy = plan.failurePolicies().policyFor(point);
+            if (policy == FailurePolicy.LOCAL_FALLBACK
+                    && point != FailurePoint.PENALTY_STORE
+                    && point != FailurePoint.RATE_LIMIT_BACKEND) {
+                throw new IllegalArgumentException(
+                        "LOCAL_FALLBACK is only supported for PENALTY_STORE and RATE_LIMIT_BACKEND, not " + point);
+            }
         }
     }
 

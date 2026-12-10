@@ -150,7 +150,7 @@ class RedissonStoreContractTest {
     }
 
     @Test
-    void slidingWindowUsesRedisTimeAndAtomicListState() {
+    void slidingWindowUsesRedisTimeAndAtomicZSetState() {
         RedissonClient client = mock(RedissonClient.class);
         RScript script = mock(RScript.class);
         when(client.getScript(any(Codec.class))).thenReturn(script);
@@ -168,8 +168,8 @@ class RedissonStoreContractTest {
         org.assertj.core.api.Assertions.assertThat(keys.getValue().getFirst().toString())
                 .endsWith(":sliding-window");
         org.assertj.core.api.Assertions.assertThat(lua.getValue())
-                .contains("redis.call('TIME')", "redis.call('LINDEX'", "redis.call('LPOP'",
-                        "redis.call('LLEN'", "redis.call('RPUSH'", "redis.call('PEXPIRE'");
+                .contains("redis.call('TIME')", "redis.call('ZREMRANGEBYSCORE'",
+                        "redis.call('ZCARD'", "redis.call('ZADD'", "redis.call('PEXPIRE'");
     }
 
     private static GuardStoreContract.ListStoreFixture fixture(
@@ -278,11 +278,20 @@ class RedissonStoreContractTest {
                 entries.remove(arguments[0].toString());
                 return 1L;
             }
-            if (script.contains("access-guard:list:replace")) {
-                entries.clear();
+            if (script.contains("access-guard:list:replace-chunk")) {
                 long ttlMillis = Long.parseLong(arguments[0].toString());
                 for (int index = 1; index < arguments.length; index++) {
                     entries.put(arguments[index].toString(), expiry(ttlMillis));
+                }
+                return 1L;
+            }
+            if (script.contains("access-guard:list:swap")) {
+                String targetKey = keys.get(1).toString();
+                Map<String, Long> temp = values.remove(key);
+                if (temp != null && !temp.isEmpty()) {
+                    values.put(targetKey, temp);
+                } else {
+                    values.remove(targetKey);
                 }
                 return 1L;
             }

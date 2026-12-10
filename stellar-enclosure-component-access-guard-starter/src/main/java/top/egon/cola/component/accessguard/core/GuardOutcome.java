@@ -14,7 +14,8 @@ public record GuardOutcome(
         String engine,
         Duration elapsed,
         Duration retryAfter,
-        GuardFailure failure
+        GuardFailure failure,
+        long remainingTokens
 ) {
 
     public GuardOutcome {
@@ -35,6 +36,23 @@ public record GuardOutcome(
         retryAfter = nonNegative(retryAfter, "retryAfter");
     }
 
+    public GuardOutcome(
+            GuardOutcomeType type,
+            GuardDecision decision,
+            GuardResolution resolution,
+            String ruleId,
+            String policy,
+            long planVersion,
+            String storage,
+            String engine,
+            Duration elapsed,
+            Duration retryAfter,
+            GuardFailure failure
+    ) {
+        this(type, decision, resolution, ruleId, policy, planVersion, storage, engine,
+                elapsed, retryAfter, failure, -1L);
+    }
+
     public static GuardOutcome of(
             GuardOutcomeType type,
             GuardDecision decision,
@@ -46,7 +64,7 @@ public record GuardOutcome(
     ) {
         return new GuardOutcome(
                 type, decision, resolution, ruleId, policy, planVersion,
-                "", "", elapsed, Duration.ZERO, null);
+                "", "", elapsed, Duration.ZERO, null, -1L);
     }
 
     public static GuardOutcome allowed(String ruleId, long planVersion) {

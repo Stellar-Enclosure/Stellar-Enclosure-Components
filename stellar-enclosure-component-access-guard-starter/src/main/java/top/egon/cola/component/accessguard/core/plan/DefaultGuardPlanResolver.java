@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -19,6 +20,7 @@ public final class DefaultGuardPlanResolver implements GuardPlanResolver, AutoCl
     private final GuardPlanValidator validator;
     private final Consumer<GuardPlanChangedEvent> eventConsumer;
     private final Map<SnapshotKey, GuardPlanSnapshot> snapshots = new ConcurrentHashMap<>();
+    private final Map<String, GuardPlanSnapshot> effectivePlans = new ConcurrentHashMap<>();
     private final Map<String, GuardPlanLoadFailure> failures = new ConcurrentHashMap<>();
     private final List<AutoCloseable> subscriptions = new ArrayList<>();
 
@@ -35,14 +37,14 @@ public final class DefaultGuardPlanResolver implements GuardPlanResolver, AutoCl
         if (sources == null || sources.isEmpty()) {
             throw new IllegalArgumentException("At least one GuardPlanSource is required");
         }
-        this.validator = java.util.Objects.requireNonNull(validator, "validator");
-        this.eventConsumer = java.util.Objects.requireNonNull(eventConsumer, "eventConsumer");
+        this.validator = Objects.requireNonNull(validator, "validator");
+        this.eventConsumer = Objects.requireNonNull(eventConsumer, "eventConsumer");
         validateSources(sources);
         this.sources = sources.stream()
                 .sorted(Comparator.comparingInt(GuardPlanSource::priority).reversed())
                 .toList();
         this.sources.forEach(source -> subscriptions.add(
-                source.subscribe(snapshot -> accept(source, snapshot))));
+                source.subscribe(snapshot -> accept(source, snapshot, true))));
     }
 
     @Override
@@ -51,17 +53,29 @@ public final class DefaultGuardPlanResolver implements GuardPlanResolver, AutoCl
             throw new IllegalArgumentException("ruleId must not be blank");
         }
         String normalized = ruleId.trim();
-        sources.forEach(source -> loadCurrent(source, normalized));
-        return sources.stream()
-                .map(source -> snapshots.get(new SnapshotKey(source.name(), normalized)))
-                .filter(java.util.Objects::nonNull)
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Unknown Access Guard rule: " + normalized));
+        GuardPlanSnapshot cached = effectivePlans.get(normalized);
+        if (cached != null) {
+            return cached;
+        }
+        return loadAndResolve(normalized);
     }
 
     @Override
     public Optional<GuardPlanLoadFailure> lastFailure(String ruleId) {
         return Optional.ofNullable(failures.get(ruleId));
+    }
+
+    /**
+     * Removes a rule snapshot from a specific source (for dynamic sources when a rule is deleted)
+     * and recomputes the effective snapshot across remaining sources.
+     */
+    public synchronized void evict(String sourceName, String ruleId) {
+        if (sourceName == null || ruleId == null) {
+            return;
+        }
+        String normalized = ruleId.trim();
+        snapshots.remove(new SnapshotKey(sourceName, normalized));
+        recomputeEffective(normalized);
     }
 
     @Override
@@ -84,21 +98,35 @@ public final class DefaultGuardPlanResolver implements GuardPlanResolver, AutoCl
         }
     }
 
-    private void loadCurrent(GuardPlanSource source, String ruleId) {
-        source.current(ruleId).ifPresent(snapshot -> {
-            SnapshotKey key = new SnapshotKey(source.name(), ruleId);
-            GuardPlanSnapshot current = snapshots.get(key);
-            if (current == null || snapshot.version() > current.version()) {
-                accept(source, snapshot);
-            }
-        });
+    private synchronized GuardPlanSnapshot loadAndResolve(String ruleId) {
+        GuardPlanSnapshot cached = effectivePlans.get(ruleId);
+        if (cached != null) {
+            return cached;
+        }
+        for (GuardPlanSource source : sources) {
+            source.current(ruleId).ifPresent(snapshot -> {
+                SnapshotKey key = new SnapshotKey(source.name(), ruleId);
+                GuardPlanSnapshot current = snapshots.get(key);
+                if (current == null || snapshot.version() > current.version()) {
+                    accept(source, snapshot, false);
+                }
+            });
+        }
+        GuardPlanSnapshot resolved = recomputeEffective(ruleId);
+        if (resolved == null) {
+            throw new IllegalArgumentException("Unknown Access Guard rule: " + ruleId);
+        }
+        return resolved;
     }
 
-    private synchronized void accept(GuardPlanSource source, GuardPlanSnapshot candidate) {
+    private synchronized void accept(GuardPlanSource source, GuardPlanSnapshot candidate, boolean strictMonotonic) {
         GuardPlanSnapshot normalized = normalize(source, candidate);
         SnapshotKey key = new SnapshotKey(source.name(), normalized.ruleId());
         GuardPlanSnapshot current = snapshots.get(key);
         if (current != null && normalized.version() <= current.version()) {
+            if (!strictMonotonic && normalized.version() == current.version()) {
+                return;
+            }
             throw new IllegalArgumentException(
                     "GuardPlan versions must be monotonic for rule " + normalized.ruleId());
         }
@@ -110,12 +138,25 @@ public final class DefaultGuardPlanResolver implements GuardPlanResolver, AutoCl
         }
         snapshots.put(key, normalized);
         failures.remove(normalized.ruleId());
+        recomputeEffective(normalized.ruleId());
         eventConsumer.accept(new GuardPlanChangedEvent(
                 normalized.ruleId(),
                 current == null ? -1L : current.version(),
                 normalized.version(),
                 source.name(),
                 Instant.now()));
+    }
+
+    private GuardPlanSnapshot recomputeEffective(String ruleId) {
+        for (GuardPlanSource source : sources) {
+            GuardPlanSnapshot snapshot = snapshots.get(new SnapshotKey(source.name(), ruleId));
+            if (snapshot != null) {
+                effectivePlans.put(ruleId, snapshot);
+                return snapshot;
+            }
+        }
+        effectivePlans.remove(ruleId);
+        return null;
     }
 
     private GuardPlanSnapshot normalize(GuardPlanSource source, GuardPlanSnapshot snapshot) {
@@ -158,5 +199,4 @@ public final class DefaultGuardPlanResolver implements GuardPlanResolver, AutoCl
 
     private record SnapshotKey(String source, String ruleId) {
     }
-
 }

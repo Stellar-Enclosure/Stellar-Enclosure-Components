@@ -1,7 +1,9 @@
 package top.egon.cola.component.accessguard.autoconfigure;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.ListableBeanFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -11,6 +13,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 import top.egon.cola.component.accessguard.store.AccessGuardStorageIntegration;
 import top.egon.cola.component.accessguard.store.AllowListStore;
+import top.egon.cola.component.accessguard.store.CombinedPenaltyRateLimitBackend;
 import top.egon.cola.component.accessguard.store.DenyListStore;
 import top.egon.cola.component.accessguard.store.LogicalQuotaBackend;
 import top.egon.cola.component.accessguard.store.PenaltyStore;
@@ -21,7 +24,9 @@ import top.egon.cola.component.accessguard.store.local.LocalPenaltyStore;
 import top.egon.cola.component.accessguard.store.local.LocalRateLimitBackend;
 import top.egon.cola.component.accessguard.store.redisson.AccessGuardRedisKeyFactory;
 import top.egon.cola.component.accessguard.store.redisson.RedissonAllowListStore;
+import top.egon.cola.component.accessguard.store.redisson.RedissonCombinedPenaltyRateLimitBackend;
 import top.egon.cola.component.accessguard.store.redisson.RedissonDenyListStore;
+import top.egon.cola.component.accessguard.store.redisson.RedissonGuardPlanSource;
 import top.egon.cola.component.accessguard.store.redisson.RedissonLogicalQuotaBackend;
 import top.egon.cola.component.accessguard.store.redisson.RedissonPenaltyStore;
 import top.egon.cola.component.accessguard.store.redisson.RedissonRateLimitBackend;
@@ -34,6 +39,11 @@ import java.util.Arrays;
 })
 @EnableConfigurationProperties(AccessGuardProperties.class)
 @ConditionalOnClass(RedissonClient.class)
+@ConditionalOnProperty(
+        prefix = AccessGuardProperties.PREFIX,
+        name = "enabled",
+        havingValue = "true",
+        matchIfMissing = true)
 @ConditionalOnProperty(
         prefix = AccessGuardProperties.PREFIX,
         name = "storage",
@@ -65,22 +75,36 @@ public class AccessGuardRedissonAutoConfiguration {
         return new AccessGuardRedisKeyFactory(properties.getRedisson().getKeyPrefix(), application);
     }
 
-    @Bean
+    @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean(value = DenyListStore.class, ignored = LocalDenyListStore.class)
     RedissonDenyListStore accessGuardRedissonDenyListStore(
             SelectedRedissonClient selected,
-            AccessGuardRedisKeyFactory keyFactory
+            AccessGuardRedisKeyFactory keyFactory,
+            AccessGuardProperties properties
     ) {
-        return new RedissonDenyListStore(selected.client(), keyFactory);
+        AccessGuardProperties.Redisson redisson = properties.getRedisson();
+        return new RedissonDenyListStore(
+                selected.client(),
+                keyFactory,
+                redisson.isListCacheEnabled(),
+                redisson.getListCacheTtl(),
+                redisson.getListCacheMaxEntries());
     }
 
-    @Bean
+    @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean(value = AllowListStore.class, ignored = LocalAllowListStore.class)
     RedissonAllowListStore accessGuardRedissonAllowListStore(
             SelectedRedissonClient selected,
-            AccessGuardRedisKeyFactory keyFactory
+            AccessGuardRedisKeyFactory keyFactory,
+            AccessGuardProperties properties
     ) {
-        return new RedissonAllowListStore(selected.client(), keyFactory);
+        AccessGuardProperties.Redisson redisson = properties.getRedisson();
+        return new RedissonAllowListStore(
+                selected.client(),
+                keyFactory,
+                redisson.isListCacheEnabled(),
+                redisson.getListCacheTtl(),
+                redisson.getListCacheMaxEntries());
     }
 
     @Bean
@@ -100,7 +124,18 @@ public class AccessGuardRedissonAutoConfiguration {
             AccessGuardProperties properties
     ) {
         return new RedissonRateLimitBackend(
-                selected.client(), keyFactory, properties.getLocal().getIdleTtl());
+                selected.client(), keyFactory, properties.getRedisson().getIdleTtl());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(CombinedPenaltyRateLimitBackend.class)
+    RedissonCombinedPenaltyRateLimitBackend accessGuardRedissonCombinedBackend(
+            SelectedRedissonClient selected,
+            AccessGuardRedisKeyFactory keyFactory,
+            AccessGuardProperties properties
+    ) {
+        return new RedissonCombinedPenaltyRateLimitBackend(
+                selected.client(), keyFactory, properties.getRedisson().getIdleTtl());
     }
 
     @Bean(name = "accessGuardLogicalQuotaBackend")
@@ -110,6 +145,25 @@ public class AccessGuardRedissonAutoConfiguration {
             AccessGuardRedisKeyFactory keyFactory
     ) {
         return new RedissonLogicalQuotaBackend(selected.client(), keyFactory);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(
+            prefix = AccessGuardProperties.PREFIX + ".redisson",
+            name = "dynamic-plans-enabled",
+            havingValue = "true")
+    RedissonGuardPlanSource accessGuardRedissonPlanSource(
+            SelectedRedissonClient selected,
+            AccessGuardRedisKeyFactory keyFactory,
+            AccessGuardProperties properties,
+            ObjectProvider<ObjectMapper> objectMapperProvider
+    ) {
+        if (!properties.getRedisson().isDynamicPlansEnabled()) {
+            throw new IllegalStateException("Redisson dynamic plans are disabled");
+        }
+        ObjectMapper mapper = objectMapperProvider.getIfAvailable(ObjectMapper::new);
+        return new RedissonGuardPlanSource(selected.client(), keyFactory, properties, mapper);
     }
 
     @Bean

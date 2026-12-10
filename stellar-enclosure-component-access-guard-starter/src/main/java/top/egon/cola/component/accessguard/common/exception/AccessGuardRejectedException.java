@@ -28,6 +28,11 @@ public final class AccessGuardRejectedException extends BusinessException {
         this.outcome = outcome;
     }
 
+    public AccessGuardRejectedException(GuardOutcome outcome, Throwable cause) {
+        super(ResultCode.FORBIDDEN.getCode(), CODE, message(Objects.requireNonNull(outcome, "outcome")), cause);
+        this.outcome = outcome;
+    }
+
     /** @return the retained rejection outcome */
     public GuardOutcome outcome() {
         return outcome;

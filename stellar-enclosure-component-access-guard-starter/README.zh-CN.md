@@ -356,7 +356,7 @@ egon:
 
         key:
           # ARGUMENT、CLIENT_IP、PRINCIPAL、HTTP_HEADER、
-          # ATTRIBUTE:<name>、GLOBAL
+          # ATTRIBUTE:<name>、BINDING_KEY、GLOBAL
           contributors:
             - ARGUMENT
 
@@ -373,6 +373,11 @@ egon:
           client-bean-name: redissonClient
           key-prefix: egon:access-guard
           application: ${spring.application.name:}
+          idle-ttl: 10m
+          list-cache-enabled: false
+          list-cache-ttl: 15s
+          list-cache-max-entries: 10000
+          dynamic-plans-enabled: false
 
         local:
           max-entries: 100000
@@ -414,7 +419,7 @@ egon:
             rate-limit:
               enabled: true
               # TOKEN_BUCKET、LEAKY_BUCKET、
-              # SLIDING_WINDOW
+              # SLIDING_WINDOW、SLIDING_WINDOW_COUNTER
               algorithm: TOKEN_BUCKET
               capacity: 100
               refill-tokens: 100
@@ -435,6 +440,8 @@ egon:
               mode: THROW
               fallback-method: ""
               return-json: ""
+              # 默认 false：业务异常仅记录观测事件后原样透传；设为 true 时才进入拒绝/fallback 流程。
+              handle-business-exception: false
 
             failure-policies:
               key-resolution: FAIL_CLOSED
@@ -442,8 +449,6 @@ egon:
               allow-list-store: FAIL_CLOSED
               penalty-store: LOCAL_FALLBACK
               rate-limit-backend: LOCAL_FALLBACK
-              execution: FAIL_CLOSED
-              observability: FAIL_OPEN
 
             observability:
               final-events: true
@@ -651,26 +656,12 @@ key:
 
 解析逻辑：
 
-1. 读取直接远端地址；
+1. 读取直接远端地址（基于 `InetAddress.ofLiteral`，零 DNS 解析风险）；
 2. 判断直接对端是否命中 `trusted-proxies`；
-3. 只有命中时才读取 `Forwarded` 或 `X-Forwarded-For`；
+3. 只有命中时才解析 `Forwarded` 或 `X-Forwarded-For`，并**从右向左**逐跳剥离可信代理，选取第一个非可信 IP（防止客户端伪造左侧 `X-Forwarded-For`）；
 4. 否则使用直接对端地址。
 
-绝不能无条件信任转发 Header，否则客户端可以伪造受保护身份。
-
-调用上下文中需要提供：
-
-```text
-accessGuard.httpRequest
-```
-
-自定义 Adapter 至少要提供兼容的：
-
-```java
-getRemoteAddr()
-
-getHeader(String)
-```
+Spring MVC 场景下内置的 `ServletGuardInvocationEnricher` 会自动从 `RequestContextHolder` 桥接 `accessGuard.httpRequest` 与 `accessGuard.principal`；非 Servlet 自定义 Adapter 至少需提供兼容的 `getRemoteAddr()` 与 `getHeader(String)`。
 
 ### 9.5 `HTTP_HEADER`
 
@@ -821,10 +812,22 @@ public interface DenyListStore {
 
 本地和 Redisson 实现支持写入。自定义只读实现可以保留默认写方法，调用时会抛 `StoreOperationException`。
 
-### 运维注意
+### 高阶管理门面 `AccessListManager`、全局名单与 IP/CIDR 网段
 
-Store 接收的是哈希后的 Key，而不是原始业务标识。管理工具必须复用相同规范化与 HMAC 逻辑，或者通过可信服务完成“业务身份 ->
-keyHash”转换。
+业务与运维侧无需自行复刻规范化与 HMAC-SHA-256 哈希，可直接注入自动装配的 `AccessListManager`：
+
+```java
+// 1. 按业务维度写入规则级或全局黑/白名单（自动完成规范化、转义与 HMAC 哈希）
+accessListManager.addDeny(AccessListManager.GLOBAL_SCOPE, "v1", Map.of("userId", "u1001"), Duration.ofHours(1));
+accessListManager.addAllow("partner-api", "v1", Map.of("tenant", "t1"), Duration.ZERO);
+
+// 2. 支持 IPv4 / IPv6 CIDR 网段匹配（基于内存 Radix Trie 前缀树）
+accessListManager.addDenyCidr(AccessListManager.GLOBAL_SCOPE, "v1", "203.0.113.0/24", Duration.ofHours(6));
+accessListManager.addAllowCidr("partner-api", "v1", "10.0.0.0/8", Duration.ZERO);
+```
+
+- **Redis 存储**：采用 `ZSET`（`score = 过期毫秒时间戳`）并主动清理过期条目；`replace` 采用分批写入临时 Key + 原子 `RENAME` 切换，无空窗期；支持开启 `redisson.list-cache-enabled=true` 启用 L1 本地缓存并通过 Redisson `RTopic` 跨节点实时失效（缓存 TTL 自动受条目真实剩余 TTL 约束）。
+- **本地存储**：按 `(ruleId, dataVersion)` 分桶 Copy-On-Write 原子替换，并纳入 `LocalStateCleaner` 定时清理与 Sampled-LRU 有界淘汰。
 
 ---
 
@@ -925,13 +928,14 @@ GuardDecision.PENALTY_ACTIVE
 
 ## 14. RateLimit
 
-限流算法由 Rule 选择，默认仍为 `TOKEN_BUCKET`。Starter 支持三种算法：
+限流算法由 Rule 选择，默认仍为 `TOKEN_BUCKET`。Starter 支持四种算法：
 
 | 算法 | 状态语义 | 参数含义 |
 |------|----------|----------|
-| `TOKEN_BUCKET` | Token 累积到 `capacity`，准入调用消耗 `requested-tokens`。 | `refill-tokens` 在每个 `refill-period` 增加。 |
-| `LEAKY_BUCKET` | 水位按固定速率流出，只有新水位不超过容量才准入。 | `refill-tokens/refill-period` 定义流出速率；`requested-tokens` 是单次水量。 |
-| `SLIDING_WINDOW` | 保留窗口内的准入时间戳并精确计数。 | `capacity` 是最大调用数；`refill-period` 是窗口；`requested-tokens` 必须为 `1`。 |
+| `TOKEN_BUCKET` | 令牌按亚周期平滑速率累积至 `capacity`，准入消耗 `requested-tokens`（支持突发小于周期速率，如 `capacity=20, refill=60/1m`）。 | `refill-tokens` / `refill-period` 定义平滑补充速率。 |
+| `LEAKY_BUCKET` | 水位按亚周期平滑速率流出，仅新水位不超过容量时准入。 | `refill-tokens` / `refill-period` 定义平滑流出速率；`requested-tokens` 是单次水量。 |
+| `SLIDING_WINDOW` | 精确滑动窗口（Redis 采用 `ZSET` 批量裁剪，本地采用原始类型 `long[]` 环形缓冲区）。 | `capacity` 是最大调用数；`refill-period` 是窗口；`requested-tokens` 必须为 `1`。 |
+| `SLIDING_WINDOW_COUNTER` | 双窗口加权滑动计数，$O(1)$ 时间与 $O(1)$ 空间，适合十万级以上高吞吐热点接口。 | `capacity` 是窗口容量；`refill-period` 是窗口时长。 |
 
 配置：
 
@@ -961,14 +965,14 @@ rate-limit:
 - `refill-period` 必须为正。
 - `SLIDING_WINDOW` 要求 `requested-tokens=1` 且 `capacity<=100000`。
 
-Local 存储使用单调时钟和有界内存条目。Redisson 存储使用 Redis Server 时间和单 Key 原子
-脚本。已有 Token Bucket 保留旧 HASH Key；漏桶和滑动窗口惰性使用 `:leaky-bucket`、
-`:sliding-window` 后缀 Key，并通过 idle TTL 清理。不需要迁移或批量删除。限流与处罚 Key
-内嵌计划状态版本，即已解析计划与 HMAC 密钥拼接后的 SHA-256 指纹，因此算法参数变化会
-产生新的规范化状态。存储异常遵循 `failurePolicies.rateLimitBackend`
-SHA-256 指纹，因此算法参数变化会产生新的规范化状态。存储异常遵循 `failurePolicies.rateLimitBackend`
-（`FAIL_OPEN`、`LOCAL_FALLBACK` 或 `FAIL_CLOSED`）。`retryAfter` 只是 `GuardOutcome` 中的
-运行提示，Guard 不会排队或 sleep 被拒绝的调用。
+Local 存储使用单调时钟、有界内存条目与 Sampled-LRU 抗泛洪淘汰。Redisson 存储统一采用
+`EVALSHA`（`NOSCRIPT` 自动回退 `EVAL`）、Redis Server 时间与原子脚本；当规则同时启用
+`PenaltyBox` 与 `RateLimit` 时，自动走带同 Cluster Hash Tag 的**单 RTT 联合原子脚本**。
+Key 空闲过期时间强制满足 `effectiveIdleTtl >= max(idleTtl, refillPeriod * 2)`，防止长周期限流提前失效。
+限流与处罚 Key 的 `stateVersion` 仅对状态相关配置（Key 维度、Penalty/RateLimit 参数与 HMAC Secret）求
+SHA-256 指纹，调整日志、指标或拒绝模式不会重置线上限流桶与处罚状态。存储异常遵循 `failurePolicies.rateLimitBackend`
+（`FAIL_OPEN`、`LOCAL_FALLBACK` 或 `FAIL_CLOSED`）。`retryAfter` 与 `remainingTokens` 均透出在 `GuardOutcome` 中，
+Guard 不会排队或 sleep 被拒绝的调用。
 
 Provider 方法接入 RPC 时，必须显式依赖 RPC Starter 和 Access Guard Starter，并将
 `@RateLimitGuard(ruleId, key)` 放在实现方法上。RPC 只把 `GuardDecision.RATE_LIMITED` 映射为
@@ -1234,8 +1238,8 @@ LOCAL_FALLBACK
 | AllowList Store   | `FAIL_CLOSED`    |
 | Penalty Store     | `LOCAL_FALLBACK` |
 | RateLimit Backend | `LOCAL_FALLBACK` |
-| 业务执行              | `FAIL_CLOSED`    |
-| 可观测性              | `FAIL_OPEN`      |
+
+> `LOCAL_FALLBACK` 仅支持 `penalty-store` 与 `rate-limit-backend`；`observability` 固定 fail-open，业务执行异常默认原样透传（`rejection.handle-business-exception: false`）。
 
 ### `FAIL_CLOSED`
 
@@ -1283,8 +1287,6 @@ failure-policies:
     allow-list-store: FAIL_CLOSED
     penalty-store: LOCAL_FALLBACK
     rate-limit-backend: LOCAL_FALLBACK
-    execution: FAIL_CLOSED
-    observability: FAIL_OPEN
 ```
 
 ---
@@ -1304,8 +1306,9 @@ failure-policies:
 | `storage`     | 当前存储模式。                                     |
 | `engine`      | 当前执行引擎。                                     |
 | `elapsed`     | Guard 生命周期耗时。                               |
-| `retryAfter`  | 可用时给出的建议重试时间。                               |
+| `retryAfter`  | 可用时给出的建议重试时间（限流与处罚箱均提供）。                    |
 | `failure`     | 有界故障分类与代码。                                  |
+| `remainingTokens` | 限流场景下的剩余配额（非限流场景为 `-1`）。                |
 
 ### Decision
 
@@ -1381,6 +1384,11 @@ redisson:
     client-bean-name: redissonClient
     key-prefix: egon:access-guard
     application: ${spring.application.name}
+    idle-ttl: 10m
+    list-cache-enabled: false
+    list-cache-ttl: 15s
+    list-cache-max-entries: 10000
+    dynamic-plans-enabled: false
 ```
 
 引入 Redisson：

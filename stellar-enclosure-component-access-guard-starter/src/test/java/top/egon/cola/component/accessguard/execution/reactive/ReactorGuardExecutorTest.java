@@ -92,9 +92,26 @@ class ReactorGuardExecutorTest {
     }
 
     @Test
-    void businessExceptionIsResolvedWithItsOriginalDecision() {
+    void businessExceptionPassesThroughByDefaultAndRecordsFailureOutcome() {
         GuardEngine engine = mock(GuardEngine.class);
         PreparedGuardExecution prepared = admitted(engine, disabledTimeLimit());
+        ReactorGuardExecutor executor = new ReactorGuardExecutor(engine);
+
+        Mono<String> result = cast(executor.guard(
+                invocation(Mono.class, () -> Mono.error(new IllegalStateException("boom"))), Mono.class));
+
+        StepVerifier.create(result)
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("boom"))
+                .verify();
+        verify(prepared).recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION");
+    }
+
+    @Test
+    void businessExceptionIsResolvedWhenHandleBusinessExceptionEnabled() {
+        GuardEngine engine = mock(GuardEngine.class);
+        PreparedGuardExecution prepared = admitted(engine, disabledTimeLimit(), true);
         GuardOutcome failed = GuardOutcome.rejected(
                 "draw", GuardDecision.BUSINESS_EXCEPTION, "execution", 1L);
         try {
@@ -132,11 +149,19 @@ class ReactorGuardExecutorTest {
     }
 
     private static PreparedGuardExecution admitted(GuardEngine engine, ExecutionConfig.TimeLimitConfig timeLimit) {
+        return admitted(engine, timeLimit, false);
+    }
+
+    private static PreparedGuardExecution admitted(
+            GuardEngine engine,
+            ExecutionConfig.TimeLimitConfig timeLimit,
+            boolean handleBusinessException
+    ) {
         PreparedGuardExecution prepared = mock(PreparedGuardExecution.class);
         when(prepared.admitted()).thenReturn(true);
         when(prepared.execution()).thenReturn(new ExecutionConfig(
                 timeLimit,
-                new ExecutionConfig.RejectionConfig(RejectionMode.THROW, "", "")));
+                new ExecutionConfig.RejectionConfig(RejectionMode.THROW, "", "", handleBusinessException)));
         when(prepared.complete(any())).thenAnswer(invocation -> new GuardExecutionResult<>(
                 invocation.getArgument(0), GuardOutcome.allowed("draw", 1L)));
         when(engine.prepare(any())).thenReturn(prepared);

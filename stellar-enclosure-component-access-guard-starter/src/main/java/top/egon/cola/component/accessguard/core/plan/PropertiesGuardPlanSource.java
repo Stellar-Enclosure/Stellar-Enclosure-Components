@@ -10,16 +10,21 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.EnumMap;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 public final class PropertiesGuardPlanSource implements GuardPlanSource {
 
     private final AccessGuardProperties properties;
+    private final Map<String, GuardPlanSnapshot> cache = new ConcurrentHashMap<>();
 
     public PropertiesGuardPlanSource(AccessGuardProperties properties) {
-        this.properties = properties;
+        this.properties = Objects.requireNonNull(properties, "properties");
     }
 
     @Override
@@ -34,23 +39,39 @@ public final class PropertiesGuardPlanSource implements GuardPlanSource {
 
     @Override
     public Optional<GuardPlanSnapshot> current(String ruleId) {
-        AccessGuardProperties.Rule rule = properties.getRules().get(ruleId);
+        if (ruleId == null || ruleId.isBlank()) {
+            return Optional.empty();
+        }
+        String normalized = ruleId.trim();
+        GuardPlanSnapshot cached = cache.get(normalized);
+        if (cached != null) {
+            return Optional.of(cached);
+        }
+        AccessGuardProperties.Rule rule = properties.getRules().get(normalized);
         if (rule == null) {
             return Optional.empty();
         }
-        GuardPlan plan = toPlan(ruleId, rule);
-        String fingerprint = fingerprint(plan, properties.getKey().getHmacSecret());
-        GuardPlan versionedPlan = new GuardPlan(
-                plan.id(), plan.enabled(), plan.key(), plan.admission(), plan.execution(),
-                plan.failurePolicies(), plan.observability(), fingerprint);
-        return Optional.of(new GuardPlanSnapshot(
-                ruleId, 0L, Instant.now(), name(), versionedPlan, fingerprint));
+        GuardPlanSnapshot compiled = compile(normalized, rule);
+        GuardPlanSnapshot existing = cache.putIfAbsent(normalized, compiled);
+        return Optional.of(existing != null ? existing : compiled);
     }
 
     @Override
     public AutoCloseable subscribe(Consumer<GuardPlanSnapshot> listener) {
         return () -> {
         };
+    }
+
+    private GuardPlanSnapshot compile(String ruleId, AccessGuardProperties.Rule rule) {
+        GuardPlan plan = toPlan(ruleId, rule);
+        String secret = properties.getKey().getHmacSecret();
+        String stateVersion = stateFingerprint(plan, secret);
+        String configFingerprint = configFingerprint(plan, secret);
+        GuardPlan versionedPlan = new GuardPlan(
+                plan.id(), plan.enabled(), plan.key(), plan.admission(), plan.execution(),
+                plan.failurePolicies(), plan.observability(), stateVersion);
+        return new GuardPlanSnapshot(
+                ruleId, 0L, Instant.now(), name(), versionedPlan, configFingerprint);
     }
 
     private GuardPlan toPlan(String ruleId, AccessGuardProperties.Rule rule) {
@@ -95,7 +116,8 @@ public final class PropertiesGuardPlanSource implements GuardPlanSource {
                 new ExecutionConfig.RejectionConfig(
                         rejectionMode,
                         rule.getRejection().getFallbackMethod(),
-                        rule.getRejection().getReturnJson()));
+                        rule.getRejection().getReturnJson(),
+                        rule.getRejection().isHandleBusinessException()));
         AccessGuardProperties.Failures failure = rule.getFailurePolicies();
         EnumMap<FailurePoint, FailurePolicy> policies = new EnumMap<>(FailurePoint.class);
         policies.put(FailurePoint.KEY_RESOLUTION, failure.getKeyResolution());
@@ -103,8 +125,6 @@ public final class PropertiesGuardPlanSource implements GuardPlanSource {
         policies.put(FailurePoint.ALLOW_LIST_STORE, failure.getAllowListStore());
         policies.put(FailurePoint.PENALTY_STORE, failure.getPenaltyStore());
         policies.put(FailurePoint.RATE_LIMIT_BACKEND, failure.getRateLimitBackend());
-        policies.put(FailurePoint.EXECUTION, failure.getExecution());
-        policies.put(FailurePoint.OBSERVABILITY, failure.getObservability());
         AccessGuardProperties.Observability observability = rule.getObservability();
         return new GuardPlan(
                 ruleId,
@@ -122,13 +142,33 @@ public final class PropertiesGuardPlanSource implements GuardPlanSource {
                 "pending");
     }
 
-    private static String fingerprint(GuardPlan plan, String secret) {
+    /**
+     * State version only includes state-affecting fields (identity key, penalty, rate-limit, secret)
+     * so toggling logging/metrics/rejection/timeout never invalidates active distributed buckets or bans.
+     */
+    public static String stateFingerprint(GuardPlan plan, String secret) {
+        String stateDescriptor = plan.id()
+                + "|key=" + plan.key().contributors()
+                + "|headers=" + plan.key().headers()
+                + "|maxPart=" + plan.key().maxPartLength()
+                + "|penalty=" + plan.admission().penaltyBox()
+                + "|rateLimit=" + plan.admission().rateLimit();
+        return sha256(stateDescriptor, secret);
+    }
+
+    public static String configFingerprint(GuardPlan plan, String secret) {
+        return sha256(plan.toString(), secret);
+    }
+
+    private static String sha256(String payload, String secret) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            digest.update(plan.toString().getBytes(StandardCharsets.UTF_8));
+            digest.update(payload.getBytes(StandardCharsets.UTF_8));
             digest.update((byte) 0);
-            digest.update(secret.getBytes(StandardCharsets.UTF_8));
-            return java.util.HexFormat.of().formatHex(digest.digest());
+            if (secret != null) {
+                digest.update(secret.getBytes(StandardCharsets.UTF_8));
+            }
+            return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("SHA-256 is unavailable", exception);
         }

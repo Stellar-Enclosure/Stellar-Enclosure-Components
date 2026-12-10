@@ -11,11 +11,20 @@ import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class GuardBindingResolver {
 
+    private final Map<BindingCacheKey, Optional<GuardBinding>> cache = new ConcurrentHashMap<>();
+
     public Optional<GuardBinding> resolve(Method method, Class<?> targetClass) {
+        return cache.computeIfAbsent(new BindingCacheKey(method, targetClass),
+                key -> resolveUncached(key.method(), key.targetClass()));
+    }
+
+    private static Optional<GuardBinding> resolveUncached(Method method, Class<?> targetClass) {
         Method specific = AopUtils.getMostSpecificMethod(method, targetClass);
         List<GuardBinding> methodBindings = bindings(specific);
         if (methodBindings.isEmpty() && !specific.equals(method)) {
@@ -53,5 +62,8 @@ public final class GuardBindingResolver {
             throw new IllegalArgumentException("Multiple Access Guard bindings on " + source);
         }
         return bindings.stream().findFirst();
+    }
+
+    private record BindingCacheKey(Method method, Class<?> targetClass) {
     }
 }

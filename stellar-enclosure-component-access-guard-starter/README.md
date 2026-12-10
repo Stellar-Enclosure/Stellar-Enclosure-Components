@@ -351,7 +351,7 @@ egon:
 
         key:
           # ARGUMENT, CLIENT_IP, PRINCIPAL, HTTP_HEADER,
-          # ATTRIBUTE:<name>, GLOBAL
+          # ATTRIBUTE:<name>, BINDING_KEY, GLOBAL
           contributors:
             - ARGUMENT
 
@@ -368,6 +368,11 @@ egon:
           client-bean-name: redissonClient
           key-prefix: egon:access-guard
           application: ${spring.application.name:}
+          idle-ttl: 10m
+          list-cache-enabled: false
+          list-cache-ttl: 15s
+          list-cache-max-entries: 10000
+          dynamic-plans-enabled: false
 
         local:
           max-entries: 100000
@@ -409,7 +414,7 @@ egon:
             rate-limit:
               enabled: true
               # TOKEN_BUCKET, LEAKY_BUCKET,
-              # SLIDING_WINDOW
+              # SLIDING_WINDOW, SLIDING_WINDOW_COUNTER
               algorithm: TOKEN_BUCKET
               capacity: 100
               refill-tokens: 100
@@ -430,6 +435,8 @@ egon:
               mode: THROW
               fallback-method: ""
               return-json: ""
+              # Default false: business exceptions are recorded and rethrown unchanged.
+              handle-business-exception: false
 
             failure-policies:
               key-resolution: FAIL_CLOSED
@@ -437,8 +444,6 @@ egon:
               allow-list-store: FAIL_CLOSED
               penalty-store: LOCAL_FALLBACK
               rate-limit-backend: LOCAL_FALLBACK
-              execution: FAIL_CLOSED
-              observability: FAIL_OPEN
 
             observability:
               final-events: true
@@ -921,13 +926,14 @@ selected store implementation.
 ## 14. Rate Limit
 
 The rate-limit strategy is selected by the rule and defaults to
-`TOKEN_BUCKET`. The starter supports three algorithms:
+`TOKEN_BUCKET`. The starter supports four algorithms:
 
 | Algorithm | State semantics | Parameter interpretation |
 |-----------|-----------------|--------------------------|
-| `TOKEN_BUCKET` | Tokens accumulate up to `capacity`; an allowed call consumes `requested-tokens`. | `refill-tokens` are added every `refill-period`. |
-| `LEAKY_BUCKET` | Water level drains at a fixed rate; a call is admitted only when the new level fits. | `refill-tokens/refill-period` define the drain rate; `requested-tokens` is the water cost. |
-| `SLIDING_WINDOW` | Accepted timestamps are retained for one window and counted exactly. | `capacity` is the maximum calls; `refill-period` is the window; `requested-tokens` must be `1`. |
+| `TOKEN_BUCKET` | Tokens refill smoothly at sub-period granularity up to `capacity`; an allowed call consumes `requested-tokens`. | `refill-tokens` / `refill-period` define the smooth refill rate. |
+| `LEAKY_BUCKET` | Water level drains smoothly at sub-period granularity; a call is admitted only when the new level fits. | `refill-tokens/refill-period` define the smooth drain rate; `requested-tokens` is the water cost. |
+| `SLIDING_WINDOW` | Exact sliding window (Redis `ZSET` bulk range prune; local primitive `long[]` ring buffer). | `capacity` is the maximum calls; `refill-period` is the window; `requested-tokens` must be `1`. |
+| `SLIDING_WINDOW_COUNTER` | Weighted dual-window sliding counter with O(1) time and O(1) memory for high-throughput endpoints. | `capacity` is the window quota; `refill-period` is the window duration. |
 
 Configuration:
 
@@ -957,16 +963,14 @@ Validation rules include:
 - `refill-period` must be positive.
 - `SLIDING_WINDOW` requires `requested-tokens=1` and `capacity<=100000`.
 
-Local storage uses monotonic time and a bounded in-memory entry map. Redisson
-storage uses Redis server time and atomic single-key scripts. Existing Token
-Bucket deployments retain the legacy HASH key; Leaky Bucket and Sliding Window
-use lazy `:leaky-bucket` and `:sliding-window` suffix keys with idle TTL cleanup.
-No migration or broad deletion is required. Rate-limit and penalty keys embed the plan
-state version, which is a SHA-256 fingerprint of the resolved plan combined with the
-HMAC secret, so changing an algorithm parameter starts fresh normalized state. Storage
-errors follow `failurePolicies.rateLimitBackend` (`FAIL_OPEN`, `LOCAL_FALLBACK`, or
-`FAIL_CLOSED`). `retryAfter` is an operational hint in `GuardOutcome`; the Guard
-does not queue or sleep a rejected call.
+Local storage uses monotonic time, bounded in-memory state, and sampled-LRU eviction under
+capacity pressure. Redisson storage executes scripts via `EVALSHA` (with automatic `NOSCRIPT`
+fallback), uses Redis server time, and combines `PenaltyBox + RateLimit` into a single-RTT
+hash-tagged atomic Lua script when both are enabled. Effective idle TTL is always at least
+`max(idleTtl, refillPeriod * 2)` so long-window limits never expire prematurely. The embedded
+`stateVersion` is a SHA-256 fingerprint of state-affecting fields only (key dimensions, penalty,
+rate-limit parameters, and HMAC secret), so toggling logging, metrics, or rejection mode never
+resets active buckets or bans. Both `retryAfter` and `remainingTokens` are exposed in `GuardOutcome`.
 
 For RPC Provider methods, add the RPC Starter and Access Guard Starter explicitly
 and put `@RateLimitGuard(ruleId, key)` on the implementation method. RPC maps only
@@ -1229,8 +1233,8 @@ LOCAL_FALLBACK
 | AllowList store    | `FAIL_CLOSED`    |
 | Penalty store      | `LOCAL_FALLBACK` |
 | Rate-limit backend | `LOCAL_FALLBACK` |
-| Execution          | `FAIL_CLOSED`    |
-| Observability      | `FAIL_OPEN`      |
+
+> `LOCAL_FALLBACK` is supported only for `penalty-store` and `rate-limit-backend`. Observability is always fail-open, and business exceptions pass through unchanged by default (`rejection.handle-business-exception: false`).
 
 ### `FAIL_CLOSED`
 
@@ -1277,8 +1281,6 @@ failure-policies:
   allow-list-store: FAIL_CLOSED
   penalty-store: LOCAL_FALLBACK
   rate-limit-backend: LOCAL_FALLBACK
-  execution: FAIL_CLOSED
-  observability: FAIL_OPEN
 ```
 
 ---
@@ -1298,8 +1300,9 @@ failure-policies:
 | `storage`     | Active storage mode.                                  |
 | `engine`      | Active execution engine.                              |
 | `elapsed`     | Guarded lifecycle duration.                           |
-| `retryAfter`  | Suggested retry delay when available.                 |
+| `retryAfter`  | Suggested retry delay when available (rate-limit & penalty). |
 | `failure`     | Bounded failure category and code.                    |
+| `remainingTokens` | Remaining rate-limit quota (`-1` when not applicable). |
 
 ### Decision values
 
@@ -1375,6 +1378,11 @@ redisson:
   client-bean-name: redissonClient
   key-prefix: egon:access-guard
   application: ${spring.application.name}
+  idle-ttl: 10m
+  list-cache-enabled: false
+  list-cache-ttl: 15s
+  list-cache-max-entries: 10000
+  dynamic-plans-enabled: false
 ```
 
 Provide Redisson:

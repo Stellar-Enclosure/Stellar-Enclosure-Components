@@ -20,8 +20,9 @@ class RateLimitAlgorithmStrategyFactoryTest {
         RateLimitAlgorithmStrategy token = strategy(AdmissionConfig.RateLimitAlgorithm.TOKEN_BUCKET, 1);
         RateLimitAlgorithmStrategy leaky = strategy(AdmissionConfig.RateLimitAlgorithm.LEAKY_BUCKET, 2);
         RateLimitAlgorithmStrategy sliding = strategy(AdmissionConfig.RateLimitAlgorithm.SLIDING_WINDOW, 3);
+        RateLimitAlgorithmStrategy slidingCounter = strategy(AdmissionConfig.RateLimitAlgorithm.SLIDING_WINDOW_COUNTER, 4);
         RateLimitAlgorithmStrategyFactory factory = new RateLimitAlgorithmStrategyFactory(
-                List.of(token, leaky, sliding));
+                List.of(token, leaky, sliding, slidingCounter));
 
         assertThat(factory.acquire(request(AdmissionConfig.RateLimitAlgorithm.TOKEN_BUCKET)).remainingTokens())
                 .isEqualTo(1);
@@ -29,6 +30,8 @@ class RateLimitAlgorithmStrategyFactoryTest {
                 .isEqualTo(2);
         assertThat(factory.acquire(request(AdmissionConfig.RateLimitAlgorithm.SLIDING_WINDOW)).remainingTokens())
                 .isEqualTo(3);
+        assertThat(factory.acquire(request(AdmissionConfig.RateLimitAlgorithm.SLIDING_WINDOW_COUNTER)).remainingTokens())
+                .isEqualTo(4);
     }
 
     @Test
