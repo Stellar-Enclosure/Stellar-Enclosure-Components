@@ -48,7 +48,6 @@
 
     <modules>
         <module>stellar-enclosure-component-dynamic-thread-pool-starter</module>
-        <module>stellar-enclosure-component-dynamic-thread-pool-admin</module>
         <module>stellar-enclosure-component-dynamic-thread-pool-test</module>
     </modules>
 </project>
