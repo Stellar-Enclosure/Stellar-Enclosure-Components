@@ -108,7 +108,7 @@ public class DynamicThreadPoolAutoConfig {
     public ManagedExecutorRegistry managedExecutorRegistry(ApplicationContext context, DynamicThreadPoolAutoProperties properties,
             @Qualifier("dtpTaskContextManager") ObjectProvider<DtpTaskContextManager> contexts,
             @Qualifier("dtpTaskExceptionHandler") ObjectProvider<DtpTaskExceptionHandler> handlers,
-            @Qualifier("dtpValidationUtils") ObjectProvider<ValidationUtils> validation) {
+            ObjectProvider<ValidationUtils> validation) {
         String appName = resolveAppName(context, properties);
         var fallback = new DtpTaskContextManager();
         return new ManagedExecutorRegistry(appName, resolveInstanceId(context, properties, appName), properties,
@@ -137,7 +137,7 @@ public class DynamicThreadPoolAutoConfig {
     }
 
     @Bean("dtpValidationUtils")
-    @ConditionalOnMissingBean(name = "dtpValidationUtils")
+    @ConditionalOnMissingBean(ValidationUtils.class)
     public ValidationUtils dtpValidationUtils(ObjectProvider<Validator> validators) {
         return new ValidationUtils(validators.getIfAvailable(
                 () -> Validation.buildDefaultValidatorFactory().getValidator()));
@@ -147,7 +147,7 @@ public class DynamicThreadPoolAutoConfig {
     @ConditionalOnMissingBean(name = "threadManage")
     public ThreadManage threadManage(@Qualifier("managedExecutorRegistry") ManagedExecutorRegistry registry,
                                       @Qualifier("dynamicThreadPollService") IDynamicThreadPoolService service,
-                                      @Qualifier("dtpValidationUtils") ValidationUtils validation) {
+                                      ValidationUtils validation) {
         return new ThreadManage(registry, service, validation);
     }
 
@@ -155,7 +155,7 @@ public class DynamicThreadPoolAutoConfig {
     @ConditionalOnMissingBean(IDynamicThreadPoolService.class)
     public DynamicThreadPoolService dynamicThreadPollService(
             @Qualifier("managedExecutorRegistry") ManagedExecutorRegistry managedExecutorRegistry,
-            @Qualifier("dtpValidationUtils") ValidationUtils validation) {
+            ValidationUtils validation) {
         return new DynamicThreadPoolService(managedExecutorRegistry, validation);
     }
 
