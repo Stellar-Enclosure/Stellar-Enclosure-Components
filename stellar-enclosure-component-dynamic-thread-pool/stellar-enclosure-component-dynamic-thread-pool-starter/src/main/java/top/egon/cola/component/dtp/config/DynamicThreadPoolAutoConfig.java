@@ -52,7 +52,10 @@ import java.lang.management.ManagementFactory;
  * @datetime: 2025Year-01Month-05Day-21:14
  * @Version: 1.0
  */
-@AutoConfiguration(after = ValidationAutoConfiguration.class)
+@AutoConfiguration(
+        after = ValidationAutoConfiguration.class,
+        afterName = "top.egon.cola.component.common.mybatis.autoconfigure.EgonColaMybatisPlusAutoConfiguration"
+)
 @EnableConfigurationProperties(DynamicThreadPoolAutoProperties.class)
 @ConditionalOnProperty(prefix = "egon.cola.component.dtp", name = "enabled", havingValue = "true", matchIfMissing = true)
 @Slf4j
