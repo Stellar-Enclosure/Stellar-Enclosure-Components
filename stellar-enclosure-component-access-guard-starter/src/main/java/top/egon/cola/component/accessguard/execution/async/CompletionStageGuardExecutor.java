@@ -6,8 +6,6 @@ import top.egon.cola.component.accessguard.core.GuardEngine;
 import top.egon.cola.component.accessguard.core.GuardExecutionResult;
 import top.egon.cola.component.accessguard.core.GuardInvocation;
 import top.egon.cola.component.accessguard.core.PreparedGuardExecution;
-import top.egon.cola.component.accessguard.core.plan.ExecutionConfig;
-import top.egon.cola.component.accessguard.execution.TimeLimitMode;
 
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -15,8 +13,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
 public final class CompletionStageGuardExecutor {
@@ -50,7 +46,8 @@ public final class CompletionStageGuardExecutor {
     ) {
         prepared.stage("admission", prepared.admission());
         if (!prepared.admitted()) {
-            return resolve(prepared, prepared::resolveAdmission);
+            prepared.finish(prepared.admission(), false, null);
+            return CompletableFuture.failedFuture(new AccessGuardRejectedException(prepared.admission()));
         }
 
         CompletionStage<?> source;
@@ -59,12 +56,10 @@ public final class CompletionStageGuardExecutor {
             if (!(value instanceof CompletionStage<?> stage)) {
                 throw new IllegalStateException("CompletionStage method returned " + typeName(value));
             }
-            source = applyTimeout(stage, prepared.execution().timeLimit());
-        } catch (Error error) {
-            prepared.recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION");
-            return CompletableFuture.failedFuture(error);
+            source = stage;
         } catch (Throwable throwable) {
-            return handleBusinessFailure(prepared, throwable);
+            prepared.recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION", throwable);
+            return CompletableFuture.failedFuture(throwable);
         }
 
         CompletionStage<CompletionStage<T>> composed = source.handle((value, failure) -> {
@@ -77,53 +72,13 @@ public final class CompletionStageGuardExecutor {
                 return CompletableFuture.<T>failedFuture(cause);
             }
             if (cause instanceof AccessGuardRejectedException rejected) {
-                prepared.finish(rejected.outcome());
+                prepared.finish(rejected.outcome(), true, rejected);
                 return CompletableFuture.<T>failedFuture(cause);
             }
-            if (cause instanceof TimeoutException) {
-                return CompletionStageGuardExecutor.<T>resolve(prepared, () -> prepared.resolveFailure(
-                        GuardDecision.TIME_LIMIT_EXCEEDED, "TIME_LIMIT_EXCEEDED"));
-            }
-            return handleBusinessFailure(prepared, cause);
+            prepared.recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION", cause);
+            return CompletableFuture.<T>failedFuture(cause);
         });
         return composed.thenCompose(Function.identity());
-    }
-
-    private static <T> CompletionStage<T> handleBusinessFailure(
-            PreparedGuardExecution prepared,
-            Throwable cause
-    ) {
-        if (cause instanceof Error || !prepared.execution().rejection().handleBusinessException()) {
-            prepared.recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION");
-            return CompletableFuture.failedFuture(cause);
-        }
-        return resolve(prepared, () -> prepared.resolveFailure(
-                GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION"));
-    }
-
-    private static CompletionStage<?> applyTimeout(
-            CompletionStage<?> source,
-            ExecutionConfig.TimeLimitConfig timeLimit
-    ) {
-        if (!timeLimit.enabled() || timeLimit.mode() != TimeLimitMode.ENFORCE) {
-            return source;
-        }
-        return source.toCompletableFuture().orTimeout(timeLimit.timeout().toNanos(), TimeUnit.NANOSECONDS);
-    }
-
-    private static <T> CompletionStage<T> resolve(
-            PreparedGuardExecution prepared,
-            Resolution resolution
-    ) {
-        try {
-            return completed(prepared, resolution.resolve());
-        } catch (AccessGuardRejectedException exception) {
-            prepared.finish(exception.outcome());
-            return CompletableFuture.failedFuture(exception);
-        } catch (Throwable throwable) {
-            prepared.finishResolutionFailure(prepared.admission());
-            return CompletableFuture.failedFuture(throwable);
-        }
     }
 
     @SuppressWarnings("unchecked")
@@ -131,49 +86,20 @@ public final class CompletionStageGuardExecutor {
             PreparedGuardExecution prepared,
             GuardExecutionResult<Object> result
     ) {
-        Object value = result.value();
-        if (value instanceof CompletionStage<?> rawStage) {
-            CompletionStage<T> typedStage = (CompletionStage<T>) rawStage;
-            return typedStage.whenComplete((ignored, failure) -> finish(prepared, result, failure));
-        }
-        CompletionStage<T> completed = CompletableFuture.completedFuture((T) value);
-        return completed.whenComplete((ignored, failure) -> finish(prepared, result, failure));
-    }
-
-    private static void finish(
-            PreparedGuardExecution prepared,
-            GuardExecutionResult<Object> result,
-            Throwable failure
-    ) {
-        if (failure == null) {
-            prepared.finish(result);
-            return;
-        }
-        Throwable cause = unwrap(failure);
-        if (cause instanceof CancellationException) {
-            prepared.cancel();
-        } else if (cause instanceof AccessGuardRejectedException rejected) {
-            prepared.finish(rejected.outcome());
-        } else {
-            prepared.finishResolutionFailure(result.outcome());
-        }
+        prepared.finish(result);
+        return CompletableFuture.completedFuture((T) result.value());
     }
 
     private static Throwable unwrap(Throwable throwable) {
-        if ((throwable instanceof CompletionException || throwable instanceof ExecutionException)
-                && throwable.getCause() != null) {
-            return throwable.getCause();
+        Throwable current = throwable;
+        while ((current instanceof CompletionException || current instanceof ExecutionException)
+                && current.getCause() != null) {
+            current = current.getCause();
         }
-        return throwable;
+        return current;
     }
 
     private static String typeName(Object value) {
         return value == null ? "null" : value.getClass().getName();
-    }
-
-    @FunctionalInterface
-    private interface Resolution {
-
-        GuardExecutionResult<Object> resolve() throws Throwable;
     }
 }

@@ -4,8 +4,6 @@ import org.springframework.aop.support.AopUtils;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import top.egon.cola.component.accessguard.api.AccessGuard;
 import top.egon.cola.component.accessguard.api.AllowListGuard;
-import top.egon.cola.component.accessguard.api.RateLimitGuard;
-import top.egon.cola.component.accessguard.api.TimeLimitGuard;
 
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Method;
@@ -45,14 +43,6 @@ public final class GuardBindingResolver {
         AllowListGuard allow = AnnotatedElementUtils.findMergedAnnotation(element, AllowListGuard.class);
         if (allow != null) {
             bindings.add(new GuardBinding(allow.value(), allow.key(), GuardBinding.Kind.ALLOW_LIST));
-        }
-        RateLimitGuard rate = AnnotatedElementUtils.findMergedAnnotation(element, RateLimitGuard.class);
-        if (rate != null) {
-            bindings.add(new GuardBinding(rate.value(), rate.key(), GuardBinding.Kind.RATE_LIMIT));
-        }
-        TimeLimitGuard time = AnnotatedElementUtils.findMergedAnnotation(element, TimeLimitGuard.class);
-        if (time != null) {
-            bindings.add(new GuardBinding(time.value(), time.key(), GuardBinding.Kind.TIME_LIMIT));
         }
         return List.copyOf(bindings);
     }

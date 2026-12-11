@@ -14,7 +14,6 @@ import top.egon.cola.component.accessguard.api.GuardRequest;
 import top.egon.cola.component.accessguard.autoconfigure.AccessGuardAopAutoConfiguration;
 import top.egon.cola.component.accessguard.autoconfigure.AccessGuardCoreAutoConfiguration;
 import top.egon.cola.component.accessguard.autoconfigure.AccessGuardLocalStoreAutoConfiguration;
-import top.egon.cola.component.accessguard.autoconfigure.AccessGuardTimeLimitAutoConfiguration;
 import top.egon.cola.component.accessguard.store.DenyListStore;
 
 import java.util.Map;
@@ -30,7 +29,6 @@ class AccessGuardSampleTest {
                     Jackson2AutoConfiguration.class,
                     AccessGuardCoreAutoConfiguration.class,
                     AccessGuardLocalStoreAutoConfiguration.class,
-                    AccessGuardTimeLimitAutoConfiguration.class,
                     AccessGuardAopAutoConfiguration.class))
             .withPropertyValues(
                     "egon.cola.component.access-guard.key.hmac-secret=sample-secret",

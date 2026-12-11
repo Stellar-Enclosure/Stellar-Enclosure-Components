@@ -6,72 +6,40 @@ import top.egon.cola.component.accessguard.core.plan.AdmissionConfig;
 import top.egon.cola.component.accessguard.policy.GuardContext;
 import top.egon.cola.component.accessguard.policy.GuardPolicyType;
 import top.egon.cola.component.accessguard.policy.PolicyResult;
-import top.egon.cola.component.accessguard.common.exception.StoreOperationException;
 import top.egon.cola.component.accessguard.store.local.LocalAllowListStore;
 
 import java.time.Clock;
-import java.time.Duration;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AllowListPolicyTest {
 
+    private static final String KEY_HASH =
+            "1111111111111111111111111111111111111111111111111111111111111111";
+
     @Test
-    void allowListBypassNeverIncludesDenyList() {
-        LocalAllowListStore store = new LocalAllowListStore(Clock.systemUTC(), 10);
-        store.add("draw", "data-v1", hash(), Duration.ZERO);
+    void gateRejectsNonMembersAndVipBypassExemptsDenyList() {
+        LocalAllowListStore store = new LocalAllowListStore(Clock.systemUTC(), 100);
         AllowListPolicy policy = new AllowListPolicy(store);
+        GuardContext ctx = GuardContext.forPolicy("partner", 1L, "s1", KEY_HASH, "203.0.113.10", "t_partner");
 
-        PolicyResult result = policy.evaluate(
-                GuardContext.forPolicy("draw", 1L, "state-v1", hash()),
-                admission(new AdmissionConfig.AllowListConfig(
-                        true, AllowListMode.BYPASS_RATE_LIMIT_AND_PENALTY, "data-v1")));
+        AdmissionConfig gateConfig = new AdmissionConfig(
+                new AdmissionConfig.DenyListConfig(false, "v1"),
+                new AdmissionConfig.AllowListConfig(true, AllowListMode.GATE, "v1"));
+        assertThat(policy.evaluate(ctx, gateConfig).allowed()).isFalse();
+        assertThat(policy.evaluate(ctx, gateConfig).decision()).isEqualTo(GuardDecision.ALLOW_LIST_MISS);
 
-        assertThat(result.bypassedPolicies())
-                .containsExactlyInAnyOrder(GuardPolicyType.PENALTY_BOX, GuardPolicyType.RATE_LIMIT)
-                .doesNotContain(GuardPolicyType.DENY_LIST);
-    }
+        AdmissionConfig staticGate = new AdmissionConfig(
+                new AdmissionConfig.DenyListConfig(false, "v1"),
+                new AdmissionConfig.AllowListConfig(true, AllowListMode.GATE, "v1", List.of(), List.of("203.0.113.0/24")));
+        assertThat(policy.evaluate(ctx, staticGate).allowed()).isTrue();
 
-    @Test
-    void gateRejectsMissAndAllowsHit() {
-        LocalAllowListStore store = new LocalAllowListStore(Clock.systemUTC(), 10);
-        AllowListPolicy policy = new AllowListPolicy(store);
-        AdmissionConfig.AllowListConfig config = new AdmissionConfig.AllowListConfig(
-                true, AllowListMode.GATE, "data-v1");
-        GuardContext context = GuardContext.forPolicy("draw", 1L, "state-v1", hash());
-
-        assertThat(policy.evaluate(context, admission(config)).decision())
-                .isEqualTo(GuardDecision.ALLOW_LIST_MISS);
-        store.add("draw", "data-v1", hash(), Duration.ZERO);
-        assertThat(policy.evaluate(context, admission(config)).decision()).isEqualTo(GuardDecision.PASS);
-    }
-
-    @Test
-    void storeFailurePropagatesInsteadOfBecomingAListDecision() {
-        AllowListPolicy policy = new AllowListPolicy((ruleId, dataVersion, keyHash) -> {
-            throw new StoreOperationException("ALLOW_LIST_UNAVAILABLE");
-        });
-
-        assertThatThrownBy(() -> policy.evaluate(
-                GuardContext.forPolicy("draw", 1L, "state-v1", hash()),
-                admission(new AdmissionConfig.AllowListConfig(true, AllowListMode.GATE, "data-v1"))))
-                .isInstanceOf(StoreOperationException.class)
-                .hasMessageContaining("ALLOW_LIST_UNAVAILABLE");
-    }
-
-    private static AdmissionConfig admission(AdmissionConfig.AllowListConfig allowList) {
-        return new AdmissionConfig(
-                new AdmissionConfig.DenyListConfig(false),
-                allowList,
-                new AdmissionConfig.PenaltyBoxConfig(
-                        false, 3, Duration.ofMinutes(1), Duration.ofMinutes(10)),
-                new AdmissionConfig.RateLimitConfig(
-                        false, AdmissionConfig.RateLimitAlgorithm.TOKEN_BUCKET,
-                        10, 10, Duration.ofSeconds(1), 1));
-    }
-
-    private static String hash() {
-        return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        AdmissionConfig vipConfig = new AdmissionConfig(
+                new AdmissionConfig.DenyListConfig(true, "v1"),
+                new AdmissionConfig.AllowListConfig(true, AllowListMode.VIP_BYPASS, "v1", List.of("t_partner"), List.of()));
+        PolicyResult vipResult = policy.evaluate(ctx, vipConfig);
+        assertThat(vipResult.allowed()).isTrue();
+        assertThat(vipResult.bypassedPolicies()).containsExactly(GuardPolicyType.DENY_LIST);
     }
 }

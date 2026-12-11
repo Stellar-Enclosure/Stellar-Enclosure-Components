@@ -1,52 +1,23 @@
 package top.egon.cola.component.accessguard.core.plan;
 
-import top.egon.cola.component.accessguard.execution.RejectionMode;
-import top.egon.cola.component.accessguard.execution.TimeLimitMode;
-import top.egon.cola.component.accessguard.execution.TimeLimiterType;
-
-import java.time.Duration;
 import java.util.Objects;
 
+/**
+ * Runtime execution control for a guarded scene, dynamically switchable via Tianshu.
+ *
+ * @param mode              enforcement mode ({@code DISABLED}, {@code OBSERVE_ONLY}, or {@code ENFORCE})
+ * @param emergencyBlockAll when {@code true}, rejects all non-bypassed callers with {@code EMERGENCY_BLOCKED}
+ */
 public record ExecutionConfig(
-        TimeLimitConfig timeLimit,
-        RejectionConfig rejection
+        GuardMode mode,
+        boolean emergencyBlockAll
 ) {
 
     public ExecutionConfig {
-        timeLimit = Objects.requireNonNull(timeLimit, "timeLimit");
-        rejection = Objects.requireNonNull(rejection, "rejection");
+        mode = Objects.requireNonNull(mode, "mode");
     }
 
-    public record TimeLimitConfig(
-            boolean enabled,
-            TimeLimitMode mode,
-            TimeLimiterType executor,
-            Duration timeout,
-            boolean cancelRunningTask
-    ) {
-
-        public TimeLimitConfig {
-            mode = Objects.requireNonNull(mode, "mode");
-            executor = Objects.requireNonNull(executor, "executor");
-            timeout = Objects.requireNonNull(timeout, "timeout");
-        }
-    }
-
-    public record RejectionConfig(
-            RejectionMode mode,
-            String fallbackMethod,
-            String returnJson,
-            boolean handleBusinessException
-    ) {
-
-        public RejectionConfig {
-            mode = Objects.requireNonNull(mode, "mode");
-            fallbackMethod = fallbackMethod == null ? "" : fallbackMethod;
-            returnJson = returnJson == null ? "" : returnJson;
-        }
-
-        public RejectionConfig(RejectionMode mode, String fallbackMethod, String returnJson) {
-            this(mode, fallbackMethod, returnJson, false);
-        }
+    public static ExecutionConfig defaults() {
+        return new ExecutionConfig(GuardMode.ENFORCE, false);
     }
 }

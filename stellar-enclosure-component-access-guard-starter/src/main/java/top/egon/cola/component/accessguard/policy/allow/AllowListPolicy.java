@@ -31,7 +31,8 @@ public final class AllowListPolicy implements GuardPolicy {
         if (!config.enabled()) {
             return PolicyResult.pass();
         }
-        boolean member = store.containsEffective(
+        boolean member = config.matchesStatic(context.keyHash(), context.rawSubject(), context.clientIp())
+                || store.containsEffective(
                 context.ruleId(), config.dataVersion(), context.keyHash(), context.clientIp());
         return decide(config, member);
     }
@@ -41,6 +42,9 @@ public final class AllowListPolicy implements GuardPolicy {
         AdmissionConfig.AllowListConfig config = admission.allowList();
         if (!config.enabled()) {
             return CompletableFuture.completedFuture(PolicyResult.pass());
+        }
+        if (config.matchesStatic(context.keyHash(), context.rawSubject(), context.clientIp())) {
+            return CompletableFuture.completedFuture(decide(config, true));
         }
         return store.containsEffectiveAsync(
                         context.ruleId(), config.dataVersion(), context.keyHash(), context.clientIp())
@@ -54,9 +58,6 @@ public final class AllowListPolicy implements GuardPolicy {
         if (!member) {
             return PolicyResult.pass();
         }
-        Set<GuardPolicyType> bypassed = config.mode() == AllowListMode.BYPASS_RATE_LIMIT
-                ? Set.of(GuardPolicyType.RATE_LIMIT)
-                : Set.of(GuardPolicyType.PENALTY_BOX, GuardPolicyType.RATE_LIMIT);
-        return PolicyResult.passWithBypass(bypassed);
+        return PolicyResult.passWithBypass(Set.of(GuardPolicyType.DENY_LIST));
     }
 }

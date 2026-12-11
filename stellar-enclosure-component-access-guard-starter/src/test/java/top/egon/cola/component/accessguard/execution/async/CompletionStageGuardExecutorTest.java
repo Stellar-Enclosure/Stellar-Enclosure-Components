@@ -1,108 +1,83 @@
 package top.egon.cola.component.accessguard.execution.async;
 
 import org.junit.jupiter.api.Test;
+import top.egon.cola.component.accessguard.common.exception.AccessGuardRejectedException;
+import top.egon.cola.component.accessguard.core.DefaultGuardEngine;
+import top.egon.cola.component.accessguard.core.GuardAdmissionPipeline;
 import top.egon.cola.component.accessguard.core.GuardDecision;
-import top.egon.cola.component.accessguard.core.GuardEngine;
 import top.egon.cola.component.accessguard.core.GuardEntryType;
-import top.egon.cola.component.accessguard.core.GuardExecutionResult;
+import top.egon.cola.component.accessguard.core.GuardExecutionCoordinator;
 import top.egon.cola.component.accessguard.core.GuardInvocation;
 import top.egon.cola.component.accessguard.core.GuardInvocationKind;
-import top.egon.cola.component.accessguard.core.GuardOutcome;
-import top.egon.cola.component.accessguard.core.PreparedGuardExecution;
+import top.egon.cola.component.accessguard.core.failure.DefaultFailurePolicyResolver;
+import top.egon.cola.component.accessguard.core.plan.AdmissionConfig;
 import top.egon.cola.component.accessguard.core.plan.ExecutionConfig;
-import top.egon.cola.component.accessguard.execution.RejectionMode;
-import top.egon.cola.component.accessguard.execution.TimeLimitMode;
-import top.egon.cola.component.accessguard.execution.TimeLimiterType;
+import top.egon.cola.component.accessguard.core.plan.FailurePolicies;
+import top.egon.cola.component.accessguard.core.plan.GuardMode;
+import top.egon.cola.component.accessguard.core.plan.GuardPlan;
+import top.egon.cola.component.accessguard.core.plan.GuardPlanSnapshot;
+import top.egon.cola.component.accessguard.core.plan.KeyConfig;
+import top.egon.cola.component.accessguard.core.plan.ObservabilityConfig;
+import top.egon.cola.component.accessguard.key.GuardKeyResolution;
+import top.egon.cola.component.accessguard.key.GuardKeyScope;
+import top.egon.cola.component.accessguard.observability.GuardEventPublisher;
+import top.egon.cola.component.accessguard.policy.allow.AllowListMode;
+import top.egon.cola.component.accessguard.policy.allow.AllowListPolicy;
+import top.egon.cola.component.accessguard.policy.deny.DenyListPolicy;
+import top.egon.cola.component.accessguard.store.local.LocalAllowListStore;
+import top.egon.cola.component.accessguard.store.local.LocalDenyListStore;
 
-import java.time.Duration;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CompletionStageGuardExecutorTest {
 
-    @Test
-    void pendingStageIsReturnedWithoutBlockingAndCompletesLater() throws Exception {
-        GuardEngine engine = mock(GuardEngine.class);
-        PreparedGuardExecution prepared = admitted(engine, disabledTimeLimit());
-        CompletableFuture<String> pending = new CompletableFuture<>();
-        AtomicInteger calls = new AtomicInteger();
-        GuardInvocation invocation = invocation(() -> {
-            calls.incrementAndGet();
-            return pending;
-        });
-        CompletionStageGuardExecutor executor = new CompletionStageGuardExecutor(engine);
-
-        CompletionStage<String> result = executor.guard(invocation);
-
-        assertThat(result.toCompletableFuture()).isNotDone();
-        assertThat(calls).hasValue(1);
-        verify(prepared, never()).complete(any());
-        verify(prepared, never()).finish(any(GuardExecutionResult.class));
-        pending.complete("ok");
-        assertThat(result.toCompletableFuture().get(1, TimeUnit.SECONDS)).isEqualTo("ok");
-        verify(prepared).complete("ok");
-        verify(prepared).finish(any(GuardExecutionResult.class));
-    }
+    private static final String KEY_HASH =
+            "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 
     @Test
-    void timeoutIsComposedAndResolvedWithoutAPlatformTimeLimiter() throws Throwable {
-        GuardEngine engine = mock(GuardEngine.class);
-        PreparedGuardExecution prepared = admitted(engine, enforceTimeout(Duration.ofMillis(20)));
-        GuardOutcome timedOut = GuardOutcome.rejected(
-                "draw", GuardDecision.TIME_LIMIT_EXCEEDED, "execution", 1L);
-        when(prepared.resolveFailure(GuardDecision.TIME_LIMIT_EXCEEDED, "TIME_LIMIT_EXCEEDED"))
-                .thenReturn(new GuardExecutionResult<>(CompletableFuture.completedFuture("fallback"), timedOut));
+    void guardsAsyncStageAndPropagatesRejection() {
+        LocalAllowListStore allowStore = new LocalAllowListStore(Clock.systemUTC(), 100);
+        LocalDenyListStore denyStore = new LocalDenyListStore(Clock.systemUTC(), 100);
+        GuardPlan plan = new GuardPlan(
+                "async-op", true,
+                new KeyConfig(List.of("GLOBAL"), List.of(), "secret", List.of(), 1024),
+                new AdmissionConfig(
+                        new AdmissionConfig.DenyListConfig(true, "v1"),
+                        new AdmissionConfig.AllowListConfig(false, AllowListMode.GATE, "v1")),
+                new ExecutionConfig(GuardMode.ENFORCE, false),
+                FailurePolicies.defaults(),
+                ObservabilityConfig.defaults(),
+                "state-1");
+        DefaultGuardEngine engine = new DefaultGuardEngine(
+                new GuardAdmissionPipeline(
+                        ruleId -> new GuardPlanSnapshot(ruleId, 1L, Instant.EPOCH, "test", plan, "fp"),
+                        (inv, cfg) -> new GuardKeyResolution(GuardKeyScope.GLOBAL, List.of(), KEY_HASH),
+                        List.of(new AllowListPolicy(allowStore), new DenyListPolicy(denyStore)),
+                        new DefaultFailurePolicyResolver(),
+                        System::nanoTime, "LOCAL", "AOP"),
+                new GuardExecutionCoordinator(System::nanoTime, GuardEventPublisher.noop()));
         CompletionStageGuardExecutor executor = new CompletionStageGuardExecutor(engine);
 
-        CompletionStage<String> result = executor.guard(invocation(CompletableFuture::new));
+        GuardInvocation invocation = new GuardInvocation(
+                "async-op", null, Object.class, null, new Object[0], Map.of(),
+                GuardEntryType.AOP, GuardInvocationKind.OPERATION,
+                () -> CompletableFuture.completedFuture("async-ok"));
+        CompletionStage<String> ok = executor.guard(invocation);
+        assertThat(ok.toCompletableFuture().join()).isEqualTo("async-ok");
 
-        assertThat(result.toCompletableFuture().get(1, TimeUnit.SECONDS)).isEqualTo("fallback");
-        verify(prepared).resolveFailure(GuardDecision.TIME_LIMIT_EXCEEDED, "TIME_LIMIT_EXCEEDED");
-    }
-
-    private static PreparedGuardExecution admitted(GuardEngine engine, ExecutionConfig.TimeLimitConfig timeLimit) {
-        PreparedGuardExecution prepared = mock(PreparedGuardExecution.class);
-        when(prepared.admitted()).thenReturn(true);
-        when(prepared.execution()).thenReturn(new ExecutionConfig(
-                timeLimit,
-                new ExecutionConfig.RejectionConfig(RejectionMode.THROW, "", "")));
-        when(prepared.complete(any())).thenAnswer(invocation -> new GuardExecutionResult<>(
-                invocation.getArgument(0), GuardOutcome.allowed("draw", 1L)));
-        when(engine.prepare(any())).thenReturn(prepared);
-        return prepared;
-    }
-
-    private static ExecutionConfig.TimeLimitConfig disabledTimeLimit() {
-        return new ExecutionConfig.TimeLimitConfig(
-                false, TimeLimitMode.DISABLED, TimeLimiterType.CALLER_THREAD, Duration.ofSeconds(1), true);
-    }
-
-    private static ExecutionConfig.TimeLimitConfig enforceTimeout(Duration timeout) {
-        return new ExecutionConfig.TimeLimitConfig(
-                true, TimeLimitMode.ENFORCE, TimeLimiterType.THREAD_POOL, timeout, true);
-    }
-
-    private static GuardInvocation invocation(top.egon.cola.component.accessguard.api.GuardedOperation<?> operation) {
-        return new GuardInvocation(
-                "draw",
-                null,
-                CompletionStage.class,
-                null,
-                new Object[0],
-                Map.of(),
-                GuardEntryType.PROGRAMMATIC,
-                GuardInvocationKind.OPERATION,
-                operation);
+        denyStore.add("async-op", "v1", KEY_HASH, null);
+        CompletionStage<String> denied = executor.guard(invocation);
+        assertThatThrownBy(() -> denied.toCompletableFuture().join())
+                .hasCauseInstanceOf(AccessGuardRejectedException.class)
+                .satisfies(ex -> assertThat(((AccessGuardRejectedException) ex.getCause()).outcome().decision())
+                        .isEqualTo(GuardDecision.DENY_LIST_HIT));
     }
 }

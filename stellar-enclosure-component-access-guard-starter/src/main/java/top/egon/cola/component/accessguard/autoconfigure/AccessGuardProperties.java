@@ -5,10 +5,7 @@ import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 import top.egon.cola.component.accessguard.core.failure.FailurePolicy;
-import top.egon.cola.component.accessguard.core.plan.AdmissionConfig;
-import top.egon.cola.component.accessguard.execution.RejectionMode;
-import top.egon.cola.component.accessguard.execution.TimeLimitMode;
-import top.egon.cola.component.accessguard.execution.TimeLimiterType;
+import top.egon.cola.component.accessguard.core.plan.GuardMode;
 import top.egon.cola.component.accessguard.policy.allow.AllowListMode;
 import top.egon.cola.component.common.core.enums.EgonEnum;
 
@@ -35,7 +32,7 @@ public class AccessGuardProperties {
 
     private Storage storage = Storage.LOCAL;
 
-    private Defaults defaults = new Defaults();
+    private GuardMode defaultMode = GuardMode.ENFORCE;
 
     private Key key = new Key();
 
@@ -43,7 +40,9 @@ public class AccessGuardProperties {
 
     private Local local = new Local();
 
-    private ThreadPool threadPool = new ThreadPool();
+    private RiskAudit riskAudit = new RiskAudit();
+
+    private StaticList globalStaticDeny = new StaticList();
 
     private Map<String, Rule> rules = new LinkedHashMap<>();
 
@@ -52,7 +51,6 @@ public class AccessGuardProperties {
         REDISSON(1, "REDISSON");
 
         private final int code;
-
         private final String message;
 
         Storage(int code, String message) {
@@ -69,13 +67,6 @@ public class AccessGuardProperties {
         public String getMessage() {
             return message;
         }
-    }
-
-    @Getter
-    @Setter
-    public static class Defaults {
-
-        private RejectionMode rejection = RejectionMode.THROW;
     }
 
     @Getter
@@ -103,15 +94,15 @@ public class AccessGuardProperties {
 
         private String application = "";
 
-        private Duration idleTtl = Duration.ofMinutes(10);
+        private boolean listMirrorEnabled = true;
 
-        private boolean listCacheEnabled = false;
+        private int listMirrorMaxEntries = 500_000;
+
+        private Duration listMirrorSyncInterval = Duration.ofSeconds(60);
 
         private Duration listCacheTtl = Duration.ofSeconds(15);
 
         private int listCacheMaxEntries = 10_000;
-
-        private boolean dynamicPlansEnabled = false;
     }
 
     @Getter
@@ -119,25 +110,32 @@ public class AccessGuardProperties {
     public static class Local {
 
         private int maxEntries = 100_000;
-
-        private Duration cleanupInterval = Duration.ofMinutes(1);
-
-        private Duration idleTtl = Duration.ofMinutes(10);
     }
 
     @Getter
     @Setter
-    public static class ThreadPool {
+    public static class RiskAudit {
 
-        private String name = "access-guard";
+        private boolean enabled = true;
 
-        private int corePoolSize = 4;
+        private String hmacSecretId = "default";
 
-        private int maxPoolSize = 16;
+        private double defaultSuccessSampleRate = 1.0d;
 
-        private int queueCapacity = 1024;
+        private String bizCode = "";
 
-        private Duration keepAlive = Duration.ofSeconds(60);
+        private String appName = "";
+
+        private String env = "";
+    }
+
+    @Getter
+    @Setter
+    public static class StaticList {
+
+        private List<String> keys = new ArrayList<>();
+
+        private List<String> cidrs = new ArrayList<>();
     }
 
     @Getter
@@ -146,19 +144,15 @@ public class AccessGuardProperties {
 
         private boolean enabled = true;
 
+        private GuardMode mode;
+
+        private boolean emergencyBlockAll = false;
+
         private RuleKey key = new RuleKey();
 
         private DenyList denyList = new DenyList();
 
         private AllowList allowList = new AllowList();
-
-        private PenaltyBox penaltyBox = new PenaltyBox();
-
-        private RateLimit rateLimit = new RateLimit();
-
-        private TimeLimit timeLimit = new TimeLimit();
-
-        private Rejection rejection = new Rejection();
 
         private Failures failurePolicies = new Failures();
 
@@ -179,6 +173,10 @@ public class AccessGuardProperties {
         private boolean enabled = false;
 
         private String dataVersion = "v1";
+
+        private List<String> staticKeys = new ArrayList<>();
+
+        private List<String> staticCidrs = new ArrayList<>();
     }
 
     @Getter
@@ -190,64 +188,10 @@ public class AccessGuardProperties {
         private AllowListMode mode = AllowListMode.GATE;
 
         private String dataVersion = "v1";
-    }
 
-    @Getter
-    @Setter
-    public static class PenaltyBox {
+        private List<String> staticKeys = new ArrayList<>();
 
-        private boolean enabled = false;
-
-        private long threshold = 5;
-
-        private Duration violationTtl = Duration.ofMinutes(1);
-
-        private Duration penaltyTtl = Duration.ofMinutes(10);
-    }
-
-    @Getter
-    @Setter
-    public static class RateLimit {
-
-        private boolean enabled = false;
-
-        private AdmissionConfig.RateLimitAlgorithm algorithm = AdmissionConfig.RateLimitAlgorithm.TOKEN_BUCKET;
-
-        private long capacity = 100;
-
-        private long refillTokens = 100;
-
-        private Duration refillPeriod = Duration.ofSeconds(1);
-
-        private long requestedTokens = 1;
-    }
-
-    @Getter
-    @Setter
-    public static class TimeLimit {
-
-        private boolean enabled = false;
-
-        private TimeLimitMode mode = TimeLimitMode.DISABLED;
-
-        private TimeLimiterType executor = TimeLimiterType.CALLER_THREAD;
-
-        private Duration timeout = Duration.ofSeconds(1);
-
-        private boolean cancelRunningTask = true;
-    }
-
-    @Getter
-    @Setter
-    public static class Rejection {
-
-        private RejectionMode mode;
-
-        private String fallbackMethod = "";
-
-        private String returnJson = "";
-
-        private boolean handleBusinessException = false;
+        private List<String> staticCidrs = new ArrayList<>();
     }
 
     @Getter
@@ -256,13 +200,9 @@ public class AccessGuardProperties {
 
         private FailurePolicy keyResolution = FailurePolicy.FAIL_CLOSED;
 
-        private FailurePolicy denyListStore = FailurePolicy.FAIL_CLOSED;
+        private FailurePolicy denyListStore = FailurePolicy.FAIL_OPEN;
 
         private FailurePolicy allowListStore = FailurePolicy.FAIL_CLOSED;
-
-        private FailurePolicy penaltyStore = FailurePolicy.LOCAL_FALLBACK;
-
-        private FailurePolicy rateLimitBackend = FailurePolicy.LOCAL_FALLBACK;
     }
 
     @Getter
@@ -278,5 +218,9 @@ public class AccessGuardProperties {
         private boolean logging = true;
 
         private boolean endpoint = true;
+
+        private boolean riskAudit = true;
+
+        private Double riskSuccessSampleRate;
     }
 }

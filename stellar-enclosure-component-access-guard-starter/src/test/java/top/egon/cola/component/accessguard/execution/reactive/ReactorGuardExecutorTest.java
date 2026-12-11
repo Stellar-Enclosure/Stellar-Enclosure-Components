@@ -1,201 +1,84 @@
 package top.egon.cola.component.accessguard.execution.reactive;
 
 import org.junit.jupiter.api.Test;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
-import reactor.test.StepVerifier;
 import top.egon.cola.component.accessguard.common.exception.AccessGuardRejectedException;
+import top.egon.cola.component.accessguard.core.DefaultGuardEngine;
+import top.egon.cola.component.accessguard.core.GuardAdmissionPipeline;
 import top.egon.cola.component.accessguard.core.GuardDecision;
-import top.egon.cola.component.accessguard.core.GuardEngine;
 import top.egon.cola.component.accessguard.core.GuardEntryType;
-import top.egon.cola.component.accessguard.core.GuardExecutionResult;
+import top.egon.cola.component.accessguard.core.GuardExecutionCoordinator;
 import top.egon.cola.component.accessguard.core.GuardInvocation;
 import top.egon.cola.component.accessguard.core.GuardInvocationKind;
-import top.egon.cola.component.accessguard.core.GuardOutcome;
-import top.egon.cola.component.accessguard.core.PreparedGuardExecution;
+import top.egon.cola.component.accessguard.core.failure.DefaultFailurePolicyResolver;
+import top.egon.cola.component.accessguard.core.plan.AdmissionConfig;
 import top.egon.cola.component.accessguard.core.plan.ExecutionConfig;
-import top.egon.cola.component.accessguard.execution.RejectionMode;
-import top.egon.cola.component.accessguard.execution.TimeLimitMode;
-import top.egon.cola.component.accessguard.execution.TimeLimiterType;
+import top.egon.cola.component.accessguard.core.plan.FailurePolicies;
+import top.egon.cola.component.accessguard.core.plan.GuardMode;
+import top.egon.cola.component.accessguard.core.plan.GuardPlan;
+import top.egon.cola.component.accessguard.core.plan.GuardPlanSnapshot;
+import top.egon.cola.component.accessguard.core.plan.KeyConfig;
+import top.egon.cola.component.accessguard.core.plan.ObservabilityConfig;
+import top.egon.cola.component.accessguard.key.GuardKeyResolution;
+import top.egon.cola.component.accessguard.key.GuardKeyScope;
+import top.egon.cola.component.accessguard.observability.GuardEventPublisher;
+import top.egon.cola.component.accessguard.policy.allow.AllowListMode;
+import top.egon.cola.component.accessguard.policy.allow.AllowListPolicy;
+import top.egon.cola.component.accessguard.policy.deny.DenyListPolicy;
+import top.egon.cola.component.accessguard.store.local.LocalAllowListStore;
+import top.egon.cola.component.accessguard.store.local.LocalDenyListStore;
 
-import java.time.Duration;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.when;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ReactorGuardExecutorTest {
 
-    @Test
-    void monoDoesNotEvaluateOrInvokeBeforeSubscription() throws Throwable {
-        GuardEngine engine = mock(GuardEngine.class);
-        PreparedGuardExecution prepared = admitted(engine, disabledTimeLimit());
-        GuardInvocation invocation = invocation(Mono.class, () -> Mono.just("ok"));
-        ReactorGuardExecutor executor = new ReactorGuardExecutor(engine);
-
-        Mono<String> result = cast(executor.guard(invocation, Mono.class));
-
-        verifyNoInteractions(engine);
-        verify(prepared, never()).finish(any(GuardExecutionResult.class));
-        StepVerifier.create(result).expectNext("ok").verifyComplete();
-        verify(engine).prepare(any());
-        verify(prepared).complete("ok");
-        verify(prepared).finish(any(GuardExecutionResult.class));
-    }
+    private static final String KEY_HASH =
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
 
     @Test
-    void reactiveTimeoutUsesOperatorAndPreservesDecision() {
-        GuardEngine engine = mock(GuardEngine.class);
-        PreparedGuardExecution prepared = admitted(engine, enforceTimeout(Duration.ofSeconds(1)));
-        GuardOutcome timedOut = GuardOutcome.rejected(
-                "draw", GuardDecision.TIME_LIMIT_EXCEEDED, "execution", 1L);
-        try {
-            when(prepared.resolveFailure(GuardDecision.TIME_LIMIT_EXCEEDED, "TIME_LIMIT_EXCEEDED"))
-                    .thenThrow(new AccessGuardRejectedException(timedOut));
-        } catch (Throwable throwable) {
-            throw new AssertionError(throwable);
-        }
+    void guardsMonoAndPropagatesRejection() {
+        LocalAllowListStore allowStore = new LocalAllowListStore(Clock.systemUTC(), 100);
+        LocalDenyListStore denyStore = new LocalDenyListStore(Clock.systemUTC(), 100);
+        GuardPlan plan = new GuardPlan(
+                "mono-op", true,
+                new KeyConfig(List.of("GLOBAL"), List.of(), "secret", List.of(), 1024),
+                new AdmissionConfig(
+                        new AdmissionConfig.DenyListConfig(true, "v1"),
+                        new AdmissionConfig.AllowListConfig(false, AllowListMode.GATE, "v1")),
+                new ExecutionConfig(GuardMode.ENFORCE, false),
+                FailurePolicies.defaults(),
+                ObservabilityConfig.defaults(),
+                "state-1");
+        DefaultGuardEngine engine = new DefaultGuardEngine(
+                new GuardAdmissionPipeline(
+                        ruleId -> new GuardPlanSnapshot(ruleId, 1L, Instant.EPOCH, "test", plan, "fp"),
+                        (inv, cfg) -> new GuardKeyResolution(GuardKeyScope.GLOBAL, List.of(), KEY_HASH),
+                        List.of(new AllowListPolicy(allowStore), new DenyListPolicy(denyStore)),
+                        new DefaultFailurePolicyResolver(),
+                        System::nanoTime, "LOCAL", "AOP"),
+                new GuardExecutionCoordinator(System::nanoTime, GuardEventPublisher.noop()));
         ReactorGuardExecutor executor = new ReactorGuardExecutor(engine);
 
-        StepVerifier.withVirtualTime(() -> cast(executor.guard(
-                        invocation(Mono.class, Mono::never), Mono.class)))
-                .thenAwait(Duration.ofSeconds(1))
-                .expectErrorSatisfies(error -> {
-                    assertThat(error).isInstanceOf(AccessGuardRejectedException.class);
-                    assertThat(((AccessGuardRejectedException) error).outcome().decision())
-                            .isEqualTo(GuardDecision.TIME_LIMIT_EXCEEDED);
-                })
-                .verify();
-    }
+        GuardInvocation invocation = new GuardInvocation(
+                "mono-op", null, Object.class, null, new Object[0], Map.of(),
+                GuardEntryType.AOP, GuardInvocationKind.OPERATION,
+                () -> Mono.just("mono-ok"));
+        @SuppressWarnings("unchecked")
+        Mono<String> ok = (Mono<String>) executor.guard(invocation, Mono.class);
+        assertThat(ok.block()).isEqualTo("mono-ok");
 
-    @Test
-    void rejectedFluxKeepsFallbackShapeAndDoesNotInvokeBusiness() throws Throwable {
-        GuardEngine engine = mock(GuardEngine.class);
-        PreparedGuardExecution prepared = mock(PreparedGuardExecution.class);
-        when(prepared.admitted()).thenReturn(false);
-        when(prepared.resolveAdmission()).thenReturn(new GuardExecutionResult<>(
-                Flux.just("fallback-1", "fallback-2"), GuardOutcome.allowed("draw", 1L)));
-        when(engine.prepare(any())).thenReturn(prepared);
-        GuardInvocation invocation = invocation(Flux.class, () -> {
-            throw new AssertionError("business must not run");
-        });
-        ReactorGuardExecutor executor = new ReactorGuardExecutor(engine);
-
-        Flux<String> result = cast(executor.guard(invocation, Flux.class));
-
-        StepVerifier.create(result).expectNext("fallback-1", "fallback-2").verifyComplete();
-    }
-
-    @Test
-    void businessExceptionPassesThroughByDefaultAndRecordsFailureOutcome() {
-        GuardEngine engine = mock(GuardEngine.class);
-        PreparedGuardExecution prepared = admitted(engine, disabledTimeLimit());
-        ReactorGuardExecutor executor = new ReactorGuardExecutor(engine);
-
-        Mono<String> result = cast(executor.guard(
-                invocation(Mono.class, () -> Mono.error(new IllegalStateException("boom"))), Mono.class));
-
-        StepVerifier.create(result)
-                .expectErrorSatisfies(error -> assertThat(error)
-                        .isInstanceOf(IllegalStateException.class)
-                        .hasMessage("boom"))
-                .verify();
-        verify(prepared).recordFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION");
-    }
-
-    @Test
-    void businessExceptionIsResolvedWhenHandleBusinessExceptionEnabled() {
-        GuardEngine engine = mock(GuardEngine.class);
-        PreparedGuardExecution prepared = admitted(engine, disabledTimeLimit(), true);
-        GuardOutcome failed = GuardOutcome.rejected(
-                "draw", GuardDecision.BUSINESS_EXCEPTION, "execution", 1L);
-        try {
-            when(prepared.resolveFailure(GuardDecision.BUSINESS_EXCEPTION, "BUSINESS_EXCEPTION"))
-                    .thenThrow(new AccessGuardRejectedException(failed));
-        } catch (Throwable throwable) {
-            throw new AssertionError(throwable);
-        }
-        ReactorGuardExecutor executor = new ReactorGuardExecutor(engine);
-
-        Mono<String> result = cast(executor.guard(
-                invocation(Mono.class, () -> Mono.error(new IllegalStateException("boom"))), Mono.class));
-
-        StepVerifier.create(result)
-                .expectErrorSatisfies(error -> assertThat(((AccessGuardRejectedException) error)
-                        .outcome().decision()).isEqualTo(GuardDecision.BUSINESS_EXCEPTION))
-                .verify();
-    }
-
-    @Test
-    void fluxCancellationFinalizesOnlyAtTheTerminalSignal() {
-        GuardEngine engine = mock(GuardEngine.class);
-        PreparedGuardExecution prepared = admitted(engine, disabledTimeLimit());
-        ReactorGuardExecutor executor = new ReactorGuardExecutor(engine);
-        Flux<Long> result = cast(executor.guard(
-                invocation(Flux.class, () -> Flux.interval(Duration.ofSeconds(1))), Flux.class));
-
-        verify(prepared, never()).cancel();
-        StepVerifier.withVirtualTime(() -> result)
-                .thenAwait(Duration.ofSeconds(1))
-                .expectNext(0L)
-                .thenCancel()
-                .verify();
-        verify(prepared).cancel();
-    }
-
-    private static PreparedGuardExecution admitted(GuardEngine engine, ExecutionConfig.TimeLimitConfig timeLimit) {
-        return admitted(engine, timeLimit, false);
-    }
-
-    private static PreparedGuardExecution admitted(
-            GuardEngine engine,
-            ExecutionConfig.TimeLimitConfig timeLimit,
-            boolean handleBusinessException
-    ) {
-        PreparedGuardExecution prepared = mock(PreparedGuardExecution.class);
-        when(prepared.admitted()).thenReturn(true);
-        when(prepared.execution()).thenReturn(new ExecutionConfig(
-                timeLimit,
-                new ExecutionConfig.RejectionConfig(RejectionMode.THROW, "", "", handleBusinessException)));
-        when(prepared.complete(any())).thenAnswer(invocation -> new GuardExecutionResult<>(
-                invocation.getArgument(0), GuardOutcome.allowed("draw", 1L)));
-        when(engine.prepare(any())).thenReturn(prepared);
-        return prepared;
-    }
-
-    private static ExecutionConfig.TimeLimitConfig disabledTimeLimit() {
-        return new ExecutionConfig.TimeLimitConfig(
-                false, TimeLimitMode.DISABLED, TimeLimiterType.CALLER_THREAD, Duration.ofSeconds(1), true);
-    }
-
-    private static ExecutionConfig.TimeLimitConfig enforceTimeout(Duration timeout) {
-        return new ExecutionConfig.TimeLimitConfig(
-                true, TimeLimitMode.ENFORCE, TimeLimiterType.THREAD_POOL, timeout, true);
-    }
-
-    private static GuardInvocation invocation(
-            Class<?> returnType,
-            top.egon.cola.component.accessguard.api.GuardedOperation<?> operation
-    ) {
-        return new GuardInvocation(
-                "draw",
-                null,
-                returnType,
-                null,
-                new Object[0],
-                Map.of(),
-                GuardEntryType.PROGRAMMATIC,
-                GuardInvocationKind.OPERATION,
-                operation);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static <T> T cast(Object value) {
-        return (T) value;
+        denyStore.add("mono-op", "v1", KEY_HASH, null);
+        @SuppressWarnings("unchecked")
+        Mono<String> denied = (Mono<String>) executor.guard(invocation, Mono.class);
+        assertThatThrownBy(denied::block)
+                .isInstanceOf(AccessGuardRejectedException.class)
+                .satisfies(ex -> assertThat(((AccessGuardRejectedException) ex).outcome().decision())
+                        .isEqualTo(GuardDecision.DENY_LIST_HIT));
     }
 }

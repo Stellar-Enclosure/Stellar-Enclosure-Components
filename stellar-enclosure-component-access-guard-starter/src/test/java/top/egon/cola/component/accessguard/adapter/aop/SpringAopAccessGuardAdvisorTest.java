@@ -1,141 +1,88 @@
 package top.egon.cola.component.accessguard.adapter.aop;
 
 import org.junit.jupiter.api.Test;
-import reactor.core.publisher.Mono;
-import reactor.test.StepVerifier;
-import org.springframework.boot.autoconfigure.AutoConfigurations;
-import org.springframework.boot.jackson2.autoconfigure.Jackson2AutoConfiguration;
-import org.springframework.boot.test.context.runner.ApplicationContextRunner;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
+import org.springframework.aop.framework.ProxyFactory;
 import top.egon.cola.component.accessguard.api.AccessGuard;
+import top.egon.cola.component.accessguard.api.AllowListGuard;
+import top.egon.cola.component.accessguard.api.GuardKey;
 import top.egon.cola.component.accessguard.common.exception.AccessGuardRejectedException;
-import top.egon.cola.component.accessguard.autoconfigure.AccessGuardAopAutoConfiguration;
-import top.egon.cola.component.accessguard.autoconfigure.AccessGuardCoreAutoConfiguration;
-import top.egon.cola.component.accessguard.autoconfigure.AccessGuardLocalStoreAutoConfiguration;
-import top.egon.cola.component.accessguard.autoconfigure.AccessGuardReactiveAutoConfiguration;
-import top.egon.cola.component.accessguard.autoconfigure.AccessGuardTimeLimitAutoConfiguration;
-import top.egon.cola.component.accessguard.store.DenyListStore;
+import top.egon.cola.component.accessguard.core.DefaultGuardEngine;
+import top.egon.cola.component.accessguard.core.GuardAdmissionPipeline;
+import top.egon.cola.component.accessguard.core.GuardDecision;
+import top.egon.cola.component.accessguard.core.GuardExecutionCoordinator;
+import top.egon.cola.component.accessguard.core.failure.DefaultFailurePolicyResolver;
+import top.egon.cola.component.accessguard.core.plan.AdmissionConfig;
+import top.egon.cola.component.accessguard.core.plan.ExecutionConfig;
+import top.egon.cola.component.accessguard.core.plan.FailurePolicies;
+import top.egon.cola.component.accessguard.core.plan.GuardMode;
+import top.egon.cola.component.accessguard.core.plan.GuardPlan;
+import top.egon.cola.component.accessguard.core.plan.GuardPlanSnapshot;
+import top.egon.cola.component.accessguard.core.plan.KeyConfig;
+import top.egon.cola.component.accessguard.core.plan.ObservabilityConfig;
+import top.egon.cola.component.accessguard.key.CompositeGuardKeyResolver;
+import top.egon.cola.component.accessguard.key.HmacSha256KeyHasher;
+import top.egon.cola.component.accessguard.key.contributor.ArgumentKeyContributor;
+import top.egon.cola.component.accessguard.observability.GuardEventPublisher;
+import top.egon.cola.component.accessguard.policy.allow.AllowListMode;
+import top.egon.cola.component.accessguard.policy.allow.AllowListPolicy;
+import top.egon.cola.component.accessguard.policy.deny.DenyListPolicy;
+import top.egon.cola.component.accessguard.store.local.LocalAllowListStore;
+import top.egon.cola.component.accessguard.store.local.LocalDenyListStore;
 
-import java.util.concurrent.atomic.AtomicInteger;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SpringAopAccessGuardAdvisorTest {
 
-    private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
-            .withConfiguration(AutoConfigurations.of(
-                    Jackson2AutoConfiguration.class,
-                    AccessGuardCoreAutoConfiguration.class,
-                    AccessGuardLocalStoreAutoConfiguration.class,
-                    AccessGuardTimeLimitAutoConfiguration.class,
-                    AccessGuardReactiveAutoConfiguration.class,
-                    AccessGuardAopAutoConfiguration.class));
-
     @Test
-    void denyListRejectionThroughRealSpringProxyDoesNotCallTarget() {
-        contextRunner.withUserConfiguration(GuardedServiceConfiguration.class)
-                .withPropertyValues(
-                        "egon.cola.component.access-guard.key.hmac-secret=test-secret",
-                        "egon.cola.component.access-guard.rules.draw.key.contributors[0]=GLOBAL",
-                        "egon.cola.component.access-guard.rules.draw.deny-list.enabled=true")
-                .run(context -> {
-                    assertThat(context).hasNotFailed();
-                    GuardedService service = context.getBean(GuardedService.class);
+    void interceptsAccessGuardAndAllowListGuardMethods() {
+        LocalAllowListStore allowStore = new LocalAllowListStore(Clock.systemUTC(), 100);
+        LocalDenyListStore denyStore = new LocalDenyListStore(Clock.systemUTC(), 100);
+        GuardPlan plan = new GuardPlan(
+                "vip", true,
+                new KeyConfig(List.of("ARGUMENT"), List.of(), "secret", List.of(), 1024),
+                new AdmissionConfig(
+                        new AdmissionConfig.DenyListConfig(false, "v1"),
+                        new AdmissionConfig.AllowListConfig(true, AllowListMode.GATE, "v1", List.of("u_vip"), List.of())),
+                new ExecutionConfig(GuardMode.ENFORCE, false),
+                FailurePolicies.defaults(),
+                ObservabilityConfig.defaults(),
+                "state-1");
+        DefaultGuardEngine engine = new DefaultGuardEngine(
+                new GuardAdmissionPipeline(
+                        ruleId -> new GuardPlanSnapshot(ruleId, 1L, Instant.EPOCH, "test", plan, "fp"),
+                        new CompositeGuardKeyResolver(List.of(new ArgumentKeyContributor()), new HmacSha256KeyHasher()),
+                        List.of(new AllowListPolicy(allowStore), new DenyListPolicy(denyStore)),
+                        new DefaultFailurePolicyResolver(),
+                        System::nanoTime, "LOCAL", "AOP"),
+                new GuardExecutionCoordinator(System::nanoTime, GuardEventPublisher.noop()));
 
-                    assertThatThrownBy(service::draw).isInstanceOf(AccessGuardRejectedException.class);
-                    assertThat(service.calls()).isZero();
-                });
+        ProxyFactory factory = new ProxyFactory(new SampleTarget());
+        factory.setProxyTargetClass(true);
+        factory.addAdvisor(new SpringAopAccessGuardAdvisor(new GuardBindingResolver(), engine));
+        SampleTarget proxy = (SampleTarget) factory.getProxy();
+
+        assertThat(proxy.vipOnly("u_vip")).isEqualTo("hello:u_vip");
+        assertThatThrownBy(() -> proxy.vipOnly("u_guest"))
+                .isInstanceOf(AccessGuardRejectedException.class)
+                .satisfies(ex -> assertThat(((AccessGuardRejectedException) ex).outcome().decision())
+                        .isEqualTo(GuardDecision.ALLOW_LIST_MISS));
     }
 
-    @Test
-    void methodBindingOverridesTypeBinding() throws Exception {
-        GuardBindingResolver resolver = new GuardBindingResolver();
+    static class SampleTarget {
 
-        assertThat(resolver.resolve(TypeGuardedService.class.getMethod("draw"), TypeGuardedService.class))
-                .get()
-                .extracting(GuardBinding::ruleId)
-                .isEqualTo("method-rule");
-    }
-
-    @Test
-    void reactiveProxyDoesNotEvaluateOrInvokeBeforeSubscription() {
-        contextRunner.withUserConfiguration(ReactiveGuardedServiceConfiguration.class)
-                .withPropertyValues(
-                        "egon.cola.component.access-guard.key.hmac-secret=test-secret",
-                        "egon.cola.component.access-guard.rules.reactive.key.contributors[0]=GLOBAL")
-                .run(context -> {
-                    assertThat(context).hasNotFailed();
-                    ReactiveGuardedService service = context.getBean(ReactiveGuardedService.class);
-
-                    Mono<String> guarded = service.draw();
-
-                    assertThat(service.calls()).isZero();
-                    StepVerifier.create(guarded).expectNext("ok").verifyComplete();
-                    assertThat(service.calls()).isOne();
-                });
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    static class GuardedServiceConfiguration {
-
-        @Bean
-        GuardedService guardedService() {
-            return new GuardedService();
+        @AllowListGuard("vip")
+        public String vipOnly(@GuardKey("userId") String userId) {
+            return "hello:" + userId;
         }
 
-        @Bean
-        DenyListStore denyListStore() {
-            return (ruleId, dataVersion, keyHash) -> true;
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    static class ReactiveGuardedServiceConfiguration {
-
-        @Bean
-        ReactiveGuardedService reactiveGuardedService() {
-            return new ReactiveGuardedService();
-        }
-    }
-
-    static class GuardedService {
-
-        private final AtomicInteger calls = new AtomicInteger();
-
-        @AccessGuard("draw")
-        public String draw() {
-            calls.incrementAndGet();
-            return "ok";
-        }
-
-        int calls() {
-            return calls.get();
-        }
-    }
-
-    static class ReactiveGuardedService {
-
-        private final AtomicInteger calls = new AtomicInteger();
-
-        @AccessGuard("reactive")
-        public Mono<String> draw() {
-            calls.incrementAndGet();
-            return Mono.just("ok");
-        }
-
-        int calls() {
-            return calls.get();
-        }
-    }
-
-    @AccessGuard("type-rule")
-    static class TypeGuardedService {
-
-        @AccessGuard("method-rule")
-        public String draw() {
-            return "ok";
+        @AccessGuard("vip")
+        public String accessOnly(@GuardKey("userId") String userId) {
+            return "access:" + userId;
         }
     }
 }

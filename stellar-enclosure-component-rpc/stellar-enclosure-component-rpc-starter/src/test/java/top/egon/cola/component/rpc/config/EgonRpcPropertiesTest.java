@@ -108,23 +108,17 @@ class EgonRpcPropertiesTest {
     }
 
     @Test
-    void bindsAdmissionPoliciesByExactNativeMethodAndKeepsAccountingDimensionsExplicit() {
-        admissionContextRunner().withPropertyValues(ADMISSION_METHOD_PREFIX + "max-attempts=2")
+    void bindsAdmissionPoliciesByExactNativeMethodAndKeepsPhysicalLimitsExplicit() {
+        admissionContextRunner()
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     var admission = context.getBean(EgonRpcProperties.class).getProvider().getAdmission();
                     assertThat(admission.isEnabled()).isTrue();
                     assertThat(admission.getMethods()).containsOnlyKeys(APPROVED_METHOD);
                     var policy = admission.getMethods().get(APPROVED_METHOD);
-                    assertThat(policy.getQuota()).isEqualTo("tenant-membership-read");
-                    assertThat(policy.getQuotaCost()).isEqualTo(1);
-                    assertThat(policy.getMaxAttempts()).isEqualTo(2);
-                    assertThat(policy.getReplayWindow()).isEqualTo(Duration.ofSeconds(5));
+                    assertThat(policy.getPhysicalCapacity()).isEqualTo(20);
                     assertThat(policy.getPhysicalWindow()).isEqualTo(Duration.ofSeconds(1));
                 });
-        admissionContextRunner().withPropertyValues(ADMISSION_METHOD_PREFIX + "quota-capacity=1",
-                        ADMISSION_METHOD_PREFIX + "quota-cost=2")
-                .run(context -> assertThat(context).hasNotFailed());
     }
 
     @Test
@@ -145,10 +139,8 @@ class EgonRpcPropertiesTest {
     @Test
     void rejectsBroaderMethodGrantsAndUnsupportedAdmissionDimensions() {
         for (String invalid : new String[]{
-                "quota=", "quota-capacity=0", "quota-capacity=9007199254740992", "quota-cost=0",
-                "quota-cost=9007199254740992", "physical-capacity=0", "physical-capacity=9007199254740992",
-                "max-attempts=0", "max-attempts=3", "replay-window=1499ms", "replay-window=300001ms",
-                "replay-window=PT1.500000001S", "physical-window=0ms", "physical-window=300001ms",
+                "physical-capacity=0", "physical-capacity=9007199254740992",
+                "physical-window=0ms", "physical-window=300001ms",
                 "physical-window=PT0.001000001S"}) {
             admissionContextRunner().withPropertyValues(ADMISSION_METHOD_PREFIX + invalid)
                     .run(context -> assertThat(context).hasFailed());
@@ -157,18 +149,13 @@ class EgonRpcPropertiesTest {
             admissionContextRunner().withPropertyValues(ADMISSION_PREFIX + invalid)
                     .run(context -> assertThat(context).hasFailed());
         }
-        for (String key : new String[]{"*", "/" + APPROVED_METHOD,
-                "egon.tianquan.shoubing.v1.IdentityDirectoryService/GetOther"}) {
+        for (String key : new String[]{"*", "/" + APPROVED_METHOD}) {
             String methodPrefix = ADMISSION_PREFIX + "methods[" + key + "].";
-            admissionContextRunner().withPropertyValues(methodPrefix + "quota=other",
-                            methodPrefix + "quota-capacity=10", methodPrefix + "physical-capacity=10",
-                            methodPrefix + "max-attempts=2")
+            admissionContextRunner().withPropertyValues(methodPrefix + "physical-capacity=10")
                     .run(context -> assertThat(context).hasFailed());
         }
         new ApplicationContextRunner().withUserConfiguration(PropertiesBindingConfiguration.class)
                 .withPropertyValues("egon.cola.component.rpc.provider.enabled=true", ADMISSION_PREFIX + "enabled=true",
-                        ADMISSION_PREFIX + "methods." + APPROVED_METHOD + ".quota=tenant-membership-read",
-                        ADMISSION_PREFIX + "methods." + APPROVED_METHOD + ".quota-capacity=10",
                         ADMISSION_PREFIX + "methods." + APPROVED_METHOD + ".physical-capacity=10")
                 .run(context -> assertThat(context).hasFailed());
     }
@@ -176,8 +163,7 @@ class EgonRpcPropertiesTest {
     private ApplicationContextRunner admissionContextRunner() {
         return new ApplicationContextRunner().withUserConfiguration(PropertiesBindingConfiguration.class)
                 .withPropertyValues("egon.cola.component.rpc.provider.enabled=true", ADMISSION_PREFIX + "enabled=true",
-                        ADMISSION_METHOD_PREFIX + "quota=tenant-membership-read",
-                        ADMISSION_METHOD_PREFIX + "quota-capacity=100", ADMISSION_METHOD_PREFIX + "physical-capacity=20");
+                        ADMISSION_METHOD_PREFIX + "physical-capacity=20");
     }
 
     private ApplicationContextRunner retryContextRunner() {

@@ -3,18 +3,14 @@ package top.egon.cola.component.accessguard.core;
 import top.egon.cola.component.accessguard.common.exception.GuardKeyResolutionException;
 import top.egon.cola.component.accessguard.common.exception.StoreOperationException;
 import top.egon.cola.component.accessguard.core.failure.FailurePoint;
-import top.egon.cola.component.accessguard.core.failure.FailurePolicy;
 import top.egon.cola.component.accessguard.core.failure.FailurePolicyResolver;
 import top.egon.cola.component.accessguard.core.failure.FailureResolution;
-import top.egon.cola.component.accessguard.core.plan.AdmissionConfig;
 import top.egon.cola.component.accessguard.core.plan.ExecutionConfig;
+import top.egon.cola.component.accessguard.core.plan.GuardMode;
 import top.egon.cola.component.accessguard.core.plan.GuardPlan;
 import top.egon.cola.component.accessguard.core.plan.GuardPlanResolver;
 import top.egon.cola.component.accessguard.core.plan.GuardPlanSnapshot;
 import top.egon.cola.component.accessguard.core.plan.ObservabilityConfig;
-import top.egon.cola.component.accessguard.execution.RejectionMode;
-import top.egon.cola.component.accessguard.execution.TimeLimitMode;
-import top.egon.cola.component.accessguard.execution.TimeLimiterType;
 import top.egon.cola.component.accessguard.key.GuardKeyPart;
 import top.egon.cola.component.accessguard.key.GuardKeyResolution;
 import top.egon.cola.component.accessguard.key.GuardKeyResolver;
@@ -22,23 +18,20 @@ import top.egon.cola.component.accessguard.policy.GuardContext;
 import top.egon.cola.component.accessguard.policy.GuardPolicy;
 import top.egon.cola.component.accessguard.policy.GuardPolicyType;
 import top.egon.cola.component.accessguard.policy.PolicyResult;
-import top.egon.cola.component.accessguard.policy.penalty.PenaltyService;
-import top.egon.cola.component.accessguard.store.CombinedPenaltyRateLimitBackend;
 
 import java.time.Duration;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
-import java.util.function.Supplier;
 
 /**
- * Resolves one immutable plan snapshot and evaluates the typed admission policies.
+ * Resolves one immutable plan snapshot and evaluates allow-list, emergency-block, and deny-list policies.
  */
 public final class GuardAdmissionPipeline {
 
@@ -48,11 +41,8 @@ public final class GuardAdmissionPipeline {
     private final GuardPlanResolver planResolver;
     private final GuardKeyResolver keyResolver;
     private final List<GuardPolicy> policies;
-    private final Map<GuardPolicyType, GuardPolicy> localPolicies;
     private final FailurePolicyResolver failurePolicyResolver;
-    private final PenaltyService penaltyService;
-    private final PenaltyService localPenaltyService;
-    private final CombinedPenaltyRateLimitBackend combinedBackend;
+    private final BooleanSupplier globalEnabledSupplier;
     private final LongSupplier ticker;
     private final String storage;
     private final String engine;
@@ -61,26 +51,20 @@ public final class GuardAdmissionPipeline {
             GuardPlanResolver planResolver,
             GuardKeyResolver keyResolver,
             List<GuardPolicy> policies,
-            Map<GuardPolicyType, GuardPolicy> localPolicies,
             FailurePolicyResolver failurePolicyResolver,
-            PenaltyService penaltyService,
             LongSupplier ticker,
             String storage,
             String engine
     ) {
-        this(planResolver, keyResolver, policies, localPolicies, failurePolicyResolver,
-                penaltyService, null, null, ticker, storage, engine);
+        this(planResolver, keyResolver, policies, failurePolicyResolver, () -> true, ticker, storage, engine);
     }
 
     public GuardAdmissionPipeline(
             GuardPlanResolver planResolver,
             GuardKeyResolver keyResolver,
             List<GuardPolicy> policies,
-            Map<GuardPolicyType, GuardPolicy> localPolicies,
             FailurePolicyResolver failurePolicyResolver,
-            PenaltyService penaltyService,
-            PenaltyService localPenaltyService,
-            CombinedPenaltyRateLimitBackend combinedBackend,
+            BooleanSupplier globalEnabledSupplier,
             LongSupplier ticker,
             String storage,
             String engine
@@ -88,11 +72,8 @@ public final class GuardAdmissionPipeline {
         this.planResolver = Objects.requireNonNull(planResolver, "planResolver");
         this.keyResolver = Objects.requireNonNull(keyResolver, "keyResolver");
         this.policies = validatePolicies(policies);
-        this.localPolicies = validateLocalPolicies(localPolicies);
         this.failurePolicyResolver = Objects.requireNonNull(failurePolicyResolver, "failurePolicyResolver");
-        this.penaltyService = Objects.requireNonNull(penaltyService, "penaltyService");
-        this.localPenaltyService = localPenaltyService;
-        this.combinedBackend = combinedBackend;
+        this.globalEnabledSupplier = Objects.requireNonNull(globalEnabledSupplier, "globalEnabledSupplier");
         this.ticker = Objects.requireNonNull(ticker, "ticker");
         this.storage = requireText(storage, "storage");
         this.engine = requireText(engine, "engine");
@@ -101,6 +82,9 @@ public final class GuardAdmissionPipeline {
     public GuardAdmission evaluate(GuardInvocation invocation) {
         Objects.requireNonNull(invocation, "invocation");
         long startedAt = ticker.getAsLong();
+        if (!globalEnabledSupplier.getAsBoolean()) {
+            return globalBypassAdmission(invocation.ruleId(), startedAt);
+        }
         GuardPlanSnapshot snapshot;
         try {
             snapshot = Objects.requireNonNull(
@@ -110,7 +94,7 @@ public final class GuardAdmissionPipeline {
         }
 
         GuardPlan plan = snapshot.plan();
-        if (!plan.enabled()) {
+        if (!plan.enabled() || plan.execution().mode() == GuardMode.DISABLED) {
             return disabledAdmission(invocation.ruleId(), snapshot, startedAt);
         }
 
@@ -119,91 +103,95 @@ public final class GuardAdmissionPipeline {
             keyResolution = keyResolver.resolve(invocation, plan.key());
         } catch (RuntimeException exception) {
             return admission(
-                    resolveKeyFailure(invocation.ruleId(), snapshot, exception, startedAt),
-                    snapshot,
-                    startedAt);
+                    applyMode(resolveKeyFailure(invocation.ruleId(), snapshot, exception, startedAt), plan),
+                    snapshot, startedAt, null, null);
         }
 
+        String clientIp = extractClientIp(keyResolution);
+        String rawSubject = extractRawSubject(keyResolution);
         GuardContext context = GuardContext.forPolicy(
                 invocation.ruleId(),
                 snapshot.version(),
                 plan.stateVersion(),
                 keyResolution.keyHash(),
-                extractClientIp(keyResolution));
+                clientIp,
+                rawSubject);
         GuardExecutionState state = GuardExecutionState.initial(snapshot, context);
-        long remainingTokens = -1L;
 
-        for (int index = 0; index < policies.size(); index++) {
-            GuardPolicy policy = policies.get(index);
+        for (GuardPolicy policy : policies) {
             GuardPolicyType policyType = policy.type();
+            if (policyType == GuardPolicyType.DENY_LIST
+                    && plan.execution().emergencyBlockAll()
+                    && !state.bypassedPolicies().contains(GuardPolicyType.DENY_LIST)) {
+                GuardOutcome emergency = new GuardOutcome(
+                        GuardOutcomeType.REJECTED,
+                        GuardDecision.EMERGENCY_BLOCKED,
+                        GuardResolution.THROWN,
+                        invocation.ruleId(),
+                        "emergency-block",
+                        snapshot.version(),
+                        storage,
+                        engine,
+                        elapsed(startedAt),
+                        Duration.ZERO,
+                        null);
+                return admission(applyMode(emergency, plan), snapshot, startedAt, keyResolution.keyHash(), clientIp);
+            }
             if (state.bypassedPolicies().contains(policyType)) {
                 continue;
             }
-            if (canUseCombined(policyType, state, plan.admission())) {
-                GuardAdmission combinedResult = evaluateCombinedSync(
-                        invocation.ruleId(), snapshot, state, plan, startedAt);
-                if (combinedResult != null) {
-                    return combinedResult;
-                }
-                // Combined backend succeeded and allowed; skip remaining RATE_LIMIT policy.
-                break;
-            }
-
             PolicyResult result;
             try {
                 result = policy.evaluate(state.context(), plan.admission());
             } catch (StoreOperationException exception) {
-                FailureResolution resolution = resolveStoreFailure(policy, state.context(), plan);
+                FailureResolution resolution = resolveStoreFailure(policyType, plan);
                 GuardOutcome terminal = terminalFailureOutcome(
                         invocation.ruleId(), snapshot, policyType, resolution, startedAt);
                 if (terminal != null) {
-                    if (resolution.policy() == FailurePolicy.LOCAL_FALLBACK
-                            && policyType == GuardPolicyType.RATE_LIMIT
-                            && resolution.localResult().decision() == GuardDecision.RATE_LIMITED) {
-                        recordLocalPenaltyViolation(state.context(), plan.admission().penaltyBox());
-                    }
-                    return admission(terminal, snapshot, startedAt);
+                    return admission(applyMode(terminal, plan), snapshot, startedAt, keyResolution.keyHash(), clientIp);
                 }
-                result = resolution.policy() == FailurePolicy.FAIL_OPEN
-                        ? PolicyResult.pass()
-                        : resolution.localResult();
-                GuardResolution guardResolution = resolution.policy() == FailurePolicy.FAIL_OPEN
-                        ? GuardResolution.FAIL_OPEN
-                        : GuardResolution.LOCAL_FALLBACK;
-                state = state.degraded(
-                        GuardDecision.STORE_FAILED,
-                        guardResolution,
-                        policyType.id(),
-                        resolution.failure());
-            }
-            if (result.remainingTokens() >= 0) {
-                remainingTokens = result.remainingTokens();
-            }
-            if (!result.allowed()) {
-                recordRateLimitViolation(policyType, result, state.context(), plan.admission().penaltyBox());
-                return admission(
-                        outcome(
-                                GuardOutcomeType.REJECTED,
-                                result.decision(),
-                                GuardResolution.THROWN,
-                                invocation.ruleId(),
-                                policyType.id(),
-                                snapshot.version(),
-                                result.retryAfter(),
-                                state.failure(),
-                                startedAt,
-                                remainingTokens),
-                        snapshot,
-                        startedAt);
+                continue;
             }
             state = state.withBypassedPolicies(result.bypassedPolicies());
+            if (!result.allowed()) {
+                GuardOutcome rejected = new GuardOutcome(
+                        GuardOutcomeType.REJECTED,
+                        result.decision(),
+                        GuardResolution.THROWN,
+                        invocation.ruleId(),
+                        policyType.id(),
+                        snapshot.version(),
+                        storage,
+                        engine,
+                        elapsed(startedAt),
+                        result.retryAfter(),
+                        null);
+                return admission(applyMode(rejected, plan), snapshot, startedAt, keyResolution.keyHash(), clientIp);
+            }
         }
-        return finishAllowedOrDegraded(invocation.ruleId(), snapshot, state, startedAt, remainingTokens);
+
+        return admission(
+                new GuardOutcome(
+                        GuardOutcomeType.ALLOWED,
+                        GuardDecision.PASS,
+                        GuardResolution.NONE,
+                        invocation.ruleId(),
+                        "",
+                        snapshot.version(),
+                        storage,
+                        engine,
+                        elapsed(startedAt),
+                        Duration.ZERO,
+                        null),
+                snapshot, startedAt, keyResolution.keyHash(), clientIp);
     }
 
     public CompletionStage<GuardAdmission> evaluateAsync(GuardInvocation invocation) {
         Objects.requireNonNull(invocation, "invocation");
         long startedAt = ticker.getAsLong();
+        if (!globalEnabledSupplier.getAsBoolean()) {
+            return CompletableFuture.completedFuture(globalBypassAdmission(invocation.ruleId(), startedAt));
+        }
         GuardPlanSnapshot snapshot;
         try {
             snapshot = Objects.requireNonNull(
@@ -213,7 +201,7 @@ public final class GuardAdmissionPipeline {
         }
 
         GuardPlan plan = snapshot.plan();
-        if (!plan.enabled()) {
+        if (!plan.enabled() || plan.execution().mode() == GuardMode.DISABLED) {
             return CompletableFuture.completedFuture(disabledAdmission(invocation.ruleId(), snapshot, startedAt));
         }
 
@@ -222,303 +210,185 @@ public final class GuardAdmissionPipeline {
             keyResolution = keyResolver.resolve(invocation, plan.key());
         } catch (RuntimeException exception) {
             return CompletableFuture.completedFuture(admission(
-                    resolveKeyFailure(invocation.ruleId(), snapshot, exception, startedAt),
-                    snapshot,
-                    startedAt));
+                    applyMode(resolveKeyFailure(invocation.ruleId(), snapshot, exception, startedAt), plan),
+                    snapshot, startedAt, null, null));
         }
 
+        String clientIp = extractClientIp(keyResolution);
+        String rawSubject = extractRawSubject(keyResolution);
         GuardContext context = GuardContext.forPolicy(
                 invocation.ruleId(),
                 snapshot.version(),
                 plan.stateVersion(),
                 keyResolution.keyHash(),
-                extractClientIp(keyResolution));
+                clientIp,
+                rawSubject);
         GuardExecutionState state = GuardExecutionState.initial(snapshot, context);
-        return evaluatePolicyAtAsync(invocation.ruleId(), snapshot, plan, state, 0, -1L, startedAt);
+        return evaluatePoliciesAsync(invocation.ruleId(), snapshot, state, 0, startedAt, keyResolution.keyHash(), clientIp);
     }
 
-    private CompletionStage<GuardAdmission> evaluatePolicyAtAsync(
+    private CompletionStage<GuardAdmission> evaluatePoliciesAsync(
             String ruleId,
             GuardPlanSnapshot snapshot,
-            GuardPlan plan,
             GuardExecutionState state,
             int index,
-            long remainingTokens,
-            long startedAt
+            long startedAt,
+            String keyHash,
+            String clientIp
     ) {
+        GuardPlan plan = snapshot.plan();
         if (index >= policies.size()) {
-            return CompletableFuture.completedFuture(
-                    finishAllowedOrDegraded(ruleId, snapshot, state, startedAt, remainingTokens));
+            return CompletableFuture.completedFuture(admission(
+                    new GuardOutcome(
+                            GuardOutcomeType.ALLOWED,
+                            GuardDecision.PASS,
+                            GuardResolution.NONE,
+                            ruleId,
+                            "",
+                            snapshot.version(),
+                            storage,
+                            engine,
+                            elapsed(startedAt),
+                            Duration.ZERO,
+                            null),
+                    snapshot, startedAt, keyHash, clientIp));
         }
+
         GuardPolicy policy = policies.get(index);
         GuardPolicyType policyType = policy.type();
+        if (policyType == GuardPolicyType.DENY_LIST
+                && plan.execution().emergencyBlockAll()
+                && !state.bypassedPolicies().contains(GuardPolicyType.DENY_LIST)) {
+            GuardOutcome emergency = new GuardOutcome(
+                    GuardOutcomeType.REJECTED,
+                    GuardDecision.EMERGENCY_BLOCKED,
+                    GuardResolution.THROWN,
+                    ruleId,
+                    "emergency-block",
+                    snapshot.version(),
+                    storage,
+                    engine,
+                    elapsed(startedAt),
+                    Duration.ZERO,
+                    null);
+            return CompletableFuture.completedFuture(
+                    admission(applyMode(emergency, plan), snapshot, startedAt, keyHash, clientIp));
+        }
         if (state.bypassedPolicies().contains(policyType)) {
-            return evaluatePolicyAtAsync(ruleId, snapshot, plan, state, index + 1, remainingTokens, startedAt);
+            return evaluatePoliciesAsync(ruleId, snapshot, state, index + 1, startedAt, keyHash, clientIp);
         }
-        if (canUseCombined(policyType, state, plan.admission())) {
-            return evaluateCombinedAsync(ruleId, snapshot, state, plan, startedAt);
-        }
-        return policy.evaluateAsync(state.context(), plan.admission())
-                .handle((result, throwable) -> new AsyncStepOutcome(result, unwrap(throwable)))
-                .thenCompose(step -> {
-                    GuardExecutionState nextState = state;
-                    PolicyResult result = step.result();
-                    if (step.failure() != null) {
-                        if (!(step.failure() instanceof StoreOperationException)) {
-                            return CompletableFuture.failedFuture(step.failure());
-                        }
-                        FailureResolution resolution = resolveStoreFailure(policy, nextState.context(), plan);
-                        GuardOutcome terminal = terminalFailureOutcome(
-                                ruleId, snapshot, policyType, resolution, startedAt);
-                        if (terminal != null) {
-                            if (resolution.policy() == FailurePolicy.LOCAL_FALLBACK
-                                    && policyType == GuardPolicyType.RATE_LIMIT
-                                    && resolution.localResult().decision() == GuardDecision.RATE_LIMITED) {
-                                recordLocalPenaltyViolation(nextState.context(), plan.admission().penaltyBox());
-                            }
-                            return CompletableFuture.completedFuture(admission(terminal, snapshot, startedAt));
-                        }
-                        result = resolution.policy() == FailurePolicy.FAIL_OPEN
-                                ? PolicyResult.pass()
-                                : resolution.localResult();
-                        GuardResolution guardResolution = resolution.policy() == FailurePolicy.FAIL_OPEN
-                                ? GuardResolution.FAIL_OPEN
-                                : GuardResolution.LOCAL_FALLBACK;
-                        nextState = nextState.degraded(
-                                GuardDecision.STORE_FAILED,
-                                guardResolution,
-                                policyType.id(),
-                                resolution.failure());
-                    }
-                    long nextRemaining = result.remainingTokens() >= 0 ? result.remainingTokens() : remainingTokens;
-                    if (!result.allowed()) {
-                        recordRateLimitViolation(policyType, result, nextState.context(), plan.admission().penaltyBox());
-                        return CompletableFuture.completedFuture(admission(
-                                outcome(
-                                        GuardOutcomeType.REJECTED,
-                                        result.decision(),
-                                        GuardResolution.THROWN,
-                                        ruleId,
-                                        policyType.id(),
-                                        snapshot.version(),
-                                        result.retryAfter(),
-                                        nextState.failure(),
-                                        startedAt,
-                                        nextRemaining),
-                                snapshot,
-                                startedAt));
-                    }
-                    nextState = nextState.withBypassedPolicies(result.bypassedPolicies());
-                    return evaluatePolicyAtAsync(
-                            ruleId, snapshot, plan, nextState, index + 1, nextRemaining, startedAt);
-                });
-    }
 
-    private boolean canUseCombined(
-            GuardPolicyType currentType,
-            GuardExecutionState state,
-            AdmissionConfig admission
-    ) {
-        return combinedBackend != null
-                && currentType == GuardPolicyType.PENALTY_BOX
-                && admission.penaltyBox().enabled()
-                && admission.rateLimit().enabled()
-                && !state.bypassedPolicies().contains(GuardPolicyType.RATE_LIMIT);
-    }
-
-    private GuardAdmission evaluateCombinedSync(
-            String ruleId,
-            GuardPlanSnapshot snapshot,
-            GuardExecutionState state,
-            GuardPlan plan,
-            long startedAt
-    ) {
+        CompletionStage<PolicyResult> stage;
         try {
-            CombinedPenaltyRateLimitBackend.CombinedDecision decision = combinedBackend.evaluate(
-                    state.context(), plan.admission().penaltyBox(), plan.admission().rateLimit());
-            return interpretCombinedDecision(ruleId, snapshot, state, decision, startedAt);
+            stage = policy.evaluateAsync(state.context(), plan.admission());
         } catch (StoreOperationException exception) {
-            return fallbackCombined(ruleId, snapshot, state, plan, startedAt);
+            stage = CompletableFuture.failedFuture(exception);
         }
-    }
 
-    private CompletionStage<GuardAdmission> evaluateCombinedAsync(
-            String ruleId,
-            GuardPlanSnapshot snapshot,
-            GuardExecutionState state,
-            GuardPlan plan,
-            long startedAt
-    ) {
-        return combinedBackend.evaluateAsync(
-                        state.context(), plan.admission().penaltyBox(), plan.admission().rateLimit())
-                .handle((decision, throwable) -> {
-                    Throwable cause = unwrap(throwable);
-                    if (cause == null) {
-                        GuardAdmission terminal = interpretCombinedDecision(ruleId, snapshot, state, decision, startedAt);
-                        return terminal != null
-                                ? terminal
-                                : finishAllowedOrDegraded(ruleId, snapshot, state, startedAt, decision.remainingTokens());
-                    }
-                    if (cause instanceof StoreOperationException) {
-                        return fallbackCombined(ruleId, snapshot, state, plan, startedAt);
-                    }
-                    throw cause instanceof RuntimeException runtime ? runtime : new CompletionException(cause);
-                });
-    }
-
-    private GuardAdmission interpretCombinedDecision(
-            String ruleId,
-            GuardPlanSnapshot snapshot,
-            GuardExecutionState state,
-            CombinedPenaltyRateLimitBackend.CombinedDecision decision,
-            long startedAt
-    ) {
-        if (!decision.allowed()) {
-            String policyId = decision.decision() == GuardDecision.PENALTY_ACTIVE
-                    ? GuardPolicyType.PENALTY_BOX.id()
-                    : GuardPolicyType.RATE_LIMIT.id();
-            return admission(
-                    outcome(
+        return stage.handle((result, throwable) -> {
+            if (throwable == null) {
+                GuardExecutionState next = state.withBypassedPolicies(result.bypassedPolicies());
+                if (!result.allowed()) {
+                    GuardOutcome rejected = new GuardOutcome(
                             GuardOutcomeType.REJECTED,
-                            decision.decision(),
+                            result.decision(),
                             GuardResolution.THROWN,
                             ruleId,
-                            policyId,
+                            policyType.id(),
                             snapshot.version(),
-                            decision.retryAfter(),
-                            state.failure(),
-                            startedAt,
-                            decision.remainingTokens()),
-                    snapshot,
-                    startedAt);
-        }
-        return finishAllowedOrDegraded(ruleId, snapshot, state, startedAt, decision.remainingTokens());
-    }
-
-    private GuardAdmission fallbackCombined(
-            String ruleId,
-            GuardPlanSnapshot snapshot,
-            GuardExecutionState state,
-            GuardPlan plan,
-            long startedAt
-    ) {
-        GuardExecutionState current = state;
-        long remainingTokens = -1L;
-        for (GuardPolicyType policyType : List.of(GuardPolicyType.PENALTY_BOX, GuardPolicyType.RATE_LIMIT)) {
-            GuardPolicy localPolicy = localPolicies.get(policyType);
-            GuardFailure failure = new GuardFailure("STORE", "OPERATION_FAILED");
-            GuardContext ctx = current.context();
-            Supplier<PolicyResult> fallback = localPolicy == null
-                    ? null
-                    : () -> localPolicy.evaluate(ctx, plan.admission());
-            FailureResolution resolution = failurePolicyResolver.resolve(
-                    policyType.failurePoint(), plan.failurePolicies(), failure, fallback);
+                            storage,
+                            engine,
+                            elapsed(startedAt),
+                            result.retryAfter(),
+                            null);
+                    return CompletableFuture.completedFuture(
+                            admission(applyMode(rejected, plan), snapshot, startedAt, keyHash, clientIp));
+                }
+                return evaluatePoliciesAsync(ruleId, snapshot, next, index + 1, startedAt, keyHash, clientIp);
+            }
+            Throwable cause = unwrap(throwable);
+            if (!(cause instanceof StoreOperationException)) {
+                return CompletableFuture.<GuardAdmission>failedFuture(cause);
+            }
+            FailureResolution resolution = resolveStoreFailure(policyType, plan);
             GuardOutcome terminal = terminalFailureOutcome(ruleId, snapshot, policyType, resolution, startedAt);
             if (terminal != null) {
-                if (resolution.policy() == FailurePolicy.LOCAL_FALLBACK
-                        && policyType == GuardPolicyType.RATE_LIMIT
-                        && resolution.localResult().decision() == GuardDecision.RATE_LIMITED) {
-                    recordLocalPenaltyViolation(current.context(), plan.admission().penaltyBox());
-                }
-                return admission(terminal, snapshot, startedAt);
+                return CompletableFuture.completedFuture(
+                        admission(applyMode(terminal, plan), snapshot, startedAt, keyHash, clientIp));
             }
-            PolicyResult result = resolution.policy() == FailurePolicy.FAIL_OPEN
-                    ? PolicyResult.pass()
-                    : resolution.localResult();
-            if (result.remainingTokens() >= 0) {
-                remainingTokens = result.remainingTokens();
-            }
-            GuardResolution guardResolution = resolution.policy() == FailurePolicy.FAIL_OPEN
-                    ? GuardResolution.FAIL_OPEN
-                    : GuardResolution.LOCAL_FALLBACK;
-            current = current.degraded(
-                    GuardDecision.STORE_FAILED, guardResolution, policyType.id(), resolution.failure());
-        }
-        return finishAllowedOrDegraded(ruleId, snapshot, current, startedAt, remainingTokens);
+            return evaluatePoliciesAsync(ruleId, snapshot, state, index + 1, startedAt, keyHash, clientIp);
+        }).thenCompose(next -> next);
     }
 
-    private GuardAdmission finishAllowedOrDegraded(
-            String ruleId,
-            GuardPlanSnapshot snapshot,
-            GuardExecutionState state,
-            long startedAt,
-            long remainingTokens
-    ) {
-        if (state.isDegraded()) {
-            return admission(
-                    outcome(
-                            GuardOutcomeType.DEGRADED,
-                            state.degradedDecision(),
-                            state.degradedResolution(),
-                            ruleId,
-                            state.degradedPolicy(),
-                            snapshot.version(),
-                            Duration.ZERO,
-                            state.failure(),
-                            startedAt,
-                            remainingTokens),
-                    snapshot,
-                    startedAt);
+    private GuardOutcome applyMode(GuardOutcome outcome, GuardPlan plan) {
+        if (plan.execution().mode() == GuardMode.OBSERVE_ONLY
+                && outcome.type() == GuardOutcomeType.REJECTED) {
+            return new GuardOutcome(
+                    GuardOutcomeType.ALLOWED,
+                    outcome.decision(),
+                    GuardResolution.SHADOW_OBSERVED,
+                    outcome.ruleId(),
+                    outcome.policy(),
+                    outcome.planVersion(),
+                    outcome.storage(),
+                    outcome.engine(),
+                    outcome.elapsed(),
+                    outcome.retryAfter(),
+                    outcome.failure());
         }
-        return admission(
-                outcome(
-                        GuardOutcomeType.ALLOWED,
-                        GuardDecision.PASS,
-                        GuardResolution.NONE,
-                        ruleId,
-                        "",
-                        snapshot.version(),
-                        Duration.ZERO,
-                        null,
-                        startedAt,
-                        remainingTokens),
-                snapshot,
+        return outcome;
+    }
+
+    private GuardAdmission globalBypassAdmission(String ruleId, long startedAt) {
+        GuardOutcome outcome = new GuardOutcome(
+                GuardOutcomeType.ALLOWED,
+                GuardDecision.PASS,
+                GuardResolution.NONE,
+                ruleId,
+                "",
+                0L,
+                storage,
+                engine,
+                elapsed(startedAt),
+                Duration.ZERO,
+                null);
+        return new GuardAdmission(
+                outcome,
+                new ExecutionConfig(GuardMode.DISABLED, false),
+                new ObservabilityConfig(false, false, false, false, false, false, 0.0d),
                 startedAt);
     }
 
     private GuardAdmission planResolutionFailure(String ruleId, long startedAt) {
-        GuardOutcome outcome = outcome(
+        GuardOutcome outcome = new GuardOutcome(
                 GuardOutcomeType.FAILED,
                 GuardDecision.CONFIG_FAILED,
                 GuardResolution.THROWN,
                 ruleId,
-                "",
-                0,
+                "config",
+                0L,
+                storage,
+                engine,
+                elapsed(startedAt),
                 Duration.ZERO,
-                new GuardFailure("CONFIG", "PLAN_RESOLUTION_FAILED"),
-                startedAt,
-                -1L);
-        return new GuardAdmission(
-                outcome, unavailableExecution(), ObservabilityConfig.defaults(), startedAt);
+                new GuardFailure("CONFIG", "PLAN_RESOLUTION_FAILED"));
+        return new GuardAdmission(outcome, ExecutionConfig.defaults(), ObservabilityConfig.defaults(), startedAt);
     }
 
     private GuardAdmission disabledAdmission(String ruleId, GuardPlanSnapshot snapshot, long startedAt) {
-        return admission(
-                outcome(
-                        GuardOutcomeType.ALLOWED,
-                        GuardDecision.PASS,
-                        GuardResolution.NONE,
-                        ruleId,
-                        "",
-                        snapshot.version(),
-                        Duration.ZERO,
-                        null,
-                        startedAt,
-                        -1L),
-                snapshot,
-                startedAt);
-    }
-
-    private GuardAdmission admission(
-            GuardOutcome outcome,
-            GuardPlanSnapshot snapshot,
-            long startedAt
-    ) {
-        return new GuardAdmission(
-                outcome,
-                snapshot.plan().execution(),
-                snapshot.plan().observability(),
-                startedAt);
+        GuardOutcome outcome = new GuardOutcome(
+                GuardOutcomeType.ALLOWED,
+                GuardDecision.PASS,
+                GuardResolution.NONE,
+                ruleId,
+                "",
+                snapshot.version(),
+                storage,
+                engine,
+                elapsed(startedAt),
+                Duration.ZERO,
+                null);
+        return admission(outcome, snapshot, startedAt, null, null);
     }
 
     private GuardOutcome resolveKeyFailure(
@@ -530,54 +400,43 @@ public final class GuardAdmissionPipeline {
         String code = exception instanceof GuardKeyResolutionException keyException
                 ? keyException.getStatus()
                 : "KEY_RESOLUTION_FAILED";
-        GuardFailure failure = new GuardFailure("KEY", code);
+        GuardFailure guardFailure = new GuardFailure("KEY_RESOLUTION", code);
         FailureResolution resolution = failurePolicyResolver.resolve(
-                FailurePoint.KEY_RESOLUTION,
-                snapshot.plan().failurePolicies(),
-                failure,
-                null);
-        if (resolution.policy() == FailurePolicy.FAIL_OPEN) {
-            return outcome(
-                    GuardOutcomeType.DEGRADED,
+                FailurePoint.KEY_RESOLUTION, snapshot.plan().failurePolicies(), guardFailure, null);
+        if (resolution.policy() == top.egon.cola.component.accessguard.core.failure.FailurePolicy.FAIL_OPEN) {
+            return new GuardOutcome(
+                    GuardOutcomeType.ALLOWED,
                     GuardDecision.KEY_RESOLUTION_FAILED,
                     GuardResolution.FAIL_OPEN,
                     ruleId,
                     "key",
                     snapshot.version(),
+                    storage,
+                    engine,
+                    elapsed(startedAt),
                     Duration.ZERO,
-                    failure,
-                    startedAt,
-                    -1L);
+                    new GuardFailure("KEY_RESOLUTION", code));
         }
-        return outcome(
+        return new GuardOutcome(
                 GuardOutcomeType.FAILED,
                 GuardDecision.KEY_RESOLUTION_FAILED,
                 GuardResolution.THROWN,
                 ruleId,
                 "key",
                 snapshot.version(),
+                storage,
+                engine,
+                elapsed(startedAt),
                 Duration.ZERO,
-                resolution.failure(),
-                startedAt,
-                -1L);
+                new GuardFailure("KEY_RESOLUTION", code));
     }
 
-    private FailureResolution resolveStoreFailure(
-            GuardPolicy policy,
-            GuardContext context,
-            GuardPlan plan
-    ) {
-        GuardFailure failure = new GuardFailure("STORE", "OPERATION_FAILED");
-        Supplier<PolicyResult> localFallback = null;
-        GuardPolicy localPolicy = localPolicies.get(policy.type());
-        if (localPolicy != null) {
-            localFallback = () -> localPolicy.evaluate(context, plan.admission());
-        }
+    private FailureResolution resolveStoreFailure(GuardPolicyType policyType, GuardPlan plan) {
         return failurePolicyResolver.resolve(
-                policy.type().failurePoint(),
+                policyType.failurePoint(),
                 plan.failurePolicies(),
-                failure,
-                localFallback);
+                new GuardFailure("STORE", "STORE_UNAVAILABLE"),
+                null);
     }
 
     private GuardOutcome terminalFailureOutcome(
@@ -587,164 +446,83 @@ public final class GuardAdmissionPipeline {
             FailureResolution resolution,
             long startedAt
     ) {
-        if (resolution.policy() == FailurePolicy.FAIL_CLOSED) {
-            return outcome(
-                    GuardOutcomeType.FAILED,
-                    GuardDecision.STORE_FAILED,
-                    GuardResolution.THROWN,
-                    ruleId,
-                    policyType.id(),
-                    snapshot.version(),
-                    Duration.ZERO,
-                    resolution.failure(),
-                    startedAt,
-                    -1L);
+        if (resolution.policy() == top.egon.cola.component.accessguard.core.failure.FailurePolicy.FAIL_OPEN) {
+            return null;
         }
-        if (resolution.policy() == FailurePolicy.LOCAL_FALLBACK && !resolution.localResult().allowed()) {
-            return outcome(
-                    GuardOutcomeType.REJECTED,
-                    resolution.localResult().decision(),
-                    GuardResolution.LOCAL_FALLBACK,
-                    ruleId,
-                    policyType.id(),
-                    snapshot.version(),
-                    resolution.localResult().retryAfter(),
-                    resolution.failure(),
-                    startedAt,
-                    resolution.localResult().remainingTokens());
-        }
-        return null;
-    }
-
-    private void recordRateLimitViolation(
-            GuardPolicyType policyType,
-            PolicyResult result,
-            GuardContext context,
-            AdmissionConfig.PenaltyBoxConfig config
-    ) {
-        if (policyType != GuardPolicyType.RATE_LIMIT
-                || result.decision() != GuardDecision.RATE_LIMITED || !config.enabled()) {
-            return;
-        }
-        try {
-            penaltyService.recordViolation(context, config);
-        } catch (StoreOperationException ignored) {
-            // The real rate-limit rejection remains terminal even if penalty recording is unavailable.
-        }
-    }
-
-    private void recordLocalPenaltyViolation(
-            GuardContext context,
-            AdmissionConfig.PenaltyBoxConfig config
-    ) {
-        if (localPenaltyService == null || !config.enabled()) {
-            return;
-        }
-        try {
-            localPenaltyService.recordViolation(context, config);
-        } catch (StoreOperationException ignored) {
-            // Best-effort local penalty recording when operating in LOCAL_FALLBACK mode.
-        }
-    }
-
-    private GuardOutcome outcome(
-            GuardOutcomeType type,
-            GuardDecision decision,
-            GuardResolution resolution,
-            String ruleId,
-            String policy,
-            long planVersion,
-            Duration retryAfter,
-            GuardFailure failure,
-            long startedAt,
-            long remainingTokens
-    ) {
         return new GuardOutcome(
-                type,
-                decision,
-                resolution,
+                GuardOutcomeType.FAILED,
+                GuardDecision.STORE_FAILED,
+                GuardResolution.THROWN,
                 ruleId,
-                policy,
-                planVersion,
+                policyType.id(),
+                snapshot.version(),
                 storage,
                 engine,
                 elapsed(startedAt),
-                retryAfter,
-                failure,
-                remainingTokens);
+                Duration.ZERO,
+                new GuardFailure(policyType.failurePoint().name(), "STORE_UNAVAILABLE"));
+    }
+
+    private GuardAdmission admission(
+            GuardOutcome outcome,
+            GuardPlanSnapshot snapshot,
+            long startedAt,
+            String keyHash,
+            String clientIp
+    ) {
+        GuardPlan plan = snapshot.plan();
+        return new GuardAdmission(outcome, plan.execution(), plan.observability(), startedAt, keyHash, clientIp);
     }
 
     private Duration elapsed(long startedAt) {
-        return Duration.ofNanos(Math.max(0, ticker.getAsLong() - startedAt));
+        return Duration.ofNanos(Math.max(0L, ticker.getAsLong() - startedAt));
     }
 
     private static String extractClientIp(GuardKeyResolution keyResolution) {
         for (GuardKeyPart part : keyResolution.parts()) {
-            if ("ip".equals(part.name())) {
-                return part.value();
+            if ("CLIENT_IP".equalsIgnoreCase(part.name()) && !part.value().isBlank()) {
+                return part.value().trim();
+            }
+        }
+        return null;
+    }
+
+    private static String extractRawSubject(GuardKeyResolution keyResolution) {
+        if (keyResolution.parts().size() == 1) {
+            return keyResolution.parts().get(0).value();
+        }
+        for (GuardKeyPart part : keyResolution.parts()) {
+            if (!"CLIENT_IP".equalsIgnoreCase(part.name()) && !part.value().isBlank()) {
+                return part.value().trim();
             }
         }
         return null;
     }
 
     private static Throwable unwrap(Throwable throwable) {
-        if (throwable instanceof CompletionException && throwable.getCause() != null) {
-            return throwable.getCause();
+        Throwable current = throwable;
+        while (current instanceof CompletionException && current.getCause() != null) {
+            current = current.getCause();
         }
-        return throwable;
-    }
-
-    private static ExecutionConfig unavailableExecution() {
-        return new ExecutionConfig(
-                new ExecutionConfig.TimeLimitConfig(
-                        false,
-                        TimeLimitMode.DISABLED,
-                        TimeLimiterType.CALLER_THREAD,
-                        Duration.ofSeconds(1),
-                        true),
-                new ExecutionConfig.RejectionConfig(RejectionMode.THROW, "", ""));
+        return current;
     }
 
     private static List<GuardPolicy> validatePolicies(List<GuardPolicy> policies) {
         Objects.requireNonNull(policies, "policies");
-        EnumMap<GuardPolicyType, GuardPolicy> indexed = new EnumMap<>(GuardPolicyType.class);
+        Map<GuardPolicyType, GuardPolicy> byType = new EnumMap<>(GuardPolicyType.class);
         for (GuardPolicy policy : policies) {
-            GuardPolicy nonNullPolicy = Objects.requireNonNull(policy, "policy");
-            GuardPolicyType type = Objects.requireNonNull(nonNullPolicy.type(), "policy.type");
-            if (indexed.put(type, nonNullPolicy) != null) {
-                throw new IllegalArgumentException("duplicate built-in policy type " + type);
+            Objects.requireNonNull(policy, "policy");
+            GuardPolicyType type = Objects.requireNonNull(policy.type(), "policy type");
+            if (byType.putIfAbsent(type, policy) != null) {
+                throw new IllegalArgumentException("Duplicate guard policy: " + type);
             }
         }
-        List<GuardPolicyType> types = policies.stream().map(GuardPolicy::type).toList();
-        if (!types.equals(BUILT_IN_POLICY_TYPES)
-                || !indexed.keySet().equals(Set.copyOf(BUILT_IN_POLICY_TYPES))) {
-            throw new IllegalArgumentException(
-                    "built-in policies must use the fixed order " + BUILT_IN_POLICY_TYPES);
-        }
-        return List.copyOf(policies);
-    }
-
-    private static Map<GuardPolicyType, GuardPolicy> validateLocalPolicies(
-            Map<GuardPolicyType, GuardPolicy> localPolicies
-    ) {
-        Objects.requireNonNull(localPolicies, "localPolicies");
-        EnumMap<GuardPolicyType, GuardPolicy> indexed = new EnumMap<>(GuardPolicyType.class);
-        for (Map.Entry<GuardPolicyType, GuardPolicy> entry : localPolicies.entrySet()) {
-            GuardPolicyType key = Objects.requireNonNull(entry.getKey(), "local policy type");
-            GuardPolicy policy = Objects.requireNonNull(entry.getValue(), "local policy");
-            if (policy.type() != key) {
-                throw new IllegalArgumentException(
-                        "local policy key does not match policy type: " + key);
-            }
-            if (indexed.put(key, policy) != null) {
-                throw new IllegalArgumentException("duplicate local policy type " + key);
+        for (GuardPolicyType type : BUILT_IN_POLICY_TYPES) {
+            if (!byType.containsKey(type)) {
+                throw new IllegalArgumentException("Missing guard policy: " + type);
             }
         }
-        Set<GuardPolicyType> expected = Set.of(GuardPolicyType.PENALTY_BOX, GuardPolicyType.RATE_LIMIT);
-        if (!indexed.keySet().equals(expected)) {
-            throw new IllegalArgumentException("local policies must provide exactly " + expected);
-        }
-        return Map.copyOf(indexed);
+        return BUILT_IN_POLICY_TYPES.stream().map(byType::get).toList();
     }
 
     private static String requireText(String value, String name) {
@@ -752,8 +530,5 @@ public final class GuardAdmissionPipeline {
             throw new IllegalArgumentException(name + " must not be blank");
         }
         return value.trim();
-    }
-
-    private record AsyncStepOutcome(PolicyResult result, Throwable failure) {
     }
 }

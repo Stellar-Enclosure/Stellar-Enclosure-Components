@@ -15,21 +15,25 @@ public final class RedissonAllowListStore implements AllowListStore, AutoCloseab
     private final AccessGuardRedisKeyFactory keyFactory;
 
     public RedissonAllowListStore(RedissonClient client, AccessGuardRedisKeyFactory keyFactory) {
-        this(client, keyFactory, false, Duration.ofSeconds(15), 10_000);
+        this(client, keyFactory, true, 500_000, Duration.ofSeconds(60), Duration.ofSeconds(15), 10_000);
     }
 
     public RedissonAllowListStore(
             RedissonClient client,
             AccessGuardRedisKeyFactory keyFactory,
-            boolean l1CacheEnabled,
+            boolean mirrorEnabled,
+            int mirrorMaxEntries,
+            Duration mirrorSyncInterval,
             Duration l1CacheTtl,
             int l1CacheMaxEntries
     ) {
         this.keyFactory = Objects.requireNonNull(keyFactory, "keyFactory");
         this.support = new RedissonListStoreSupport(
                 client,
-                l1CacheEnabled ? keyFactory.listInvalidationTopic() : null,
-                l1CacheEnabled,
+                keyFactory.listInvalidationTopic(),
+                mirrorEnabled,
+                mirrorMaxEntries,
+                mirrorSyncInterval,
                 l1CacheTtl,
                 l1CacheMaxEntries);
     }

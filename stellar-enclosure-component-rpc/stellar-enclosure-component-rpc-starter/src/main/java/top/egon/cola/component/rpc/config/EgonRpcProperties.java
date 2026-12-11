@@ -97,8 +97,7 @@ public class EgonRpcProperties {
                 var policy = entry.getValue();
                 if (entry.getKey() == null || entry.getKey().length() > 512
                         || !RpcServiceTargetVO.isNativeMethodName(entry.getKey()) || policy == null
-                        || !policy.isDimensionsValid()
-                        || policy.getMaxAttempts() == 2 && !RpcReferencePolicy.APPROVED_READ_METHOD.equals(entry.getKey())) {
+                        || !policy.isDimensionsValid()) {
                     return false;
                 }
             }
@@ -112,21 +111,6 @@ public class EgonRpcProperties {
     @Accessors(chain = true)
     public static class RpcProviderMethodAdmissionConfig {
 
-        @NotBlank
-        @Size(max = 256)
-        @Pattern(regexp = "[\\x20-\\x7e]+")
-        private String quota;
-        @Positive
-        @Max(MAX_EXACT_LUA_INTEGER)
-        private long quotaCapacity;
-        @Positive
-        @Max(MAX_EXACT_LUA_INTEGER)
-        private long quotaCost = 1;
-        @Min(1)
-        @Max(2)
-        private int maxAttempts = 1;
-        @NotNull
-        private Duration replayWindow = Duration.ofSeconds(5);
         @Positive
         @Max(MAX_EXACT_LUA_INTEGER)
         private long physicalCapacity;
@@ -135,13 +119,7 @@ public class EgonRpcProperties {
 
         @AssertTrue(message = "admission dimensions and whole-millisecond windows must be within supported bounds")
         public boolean isDimensionsValid() {
-            return quota != null && !quota.isBlank() && quota.length() <= 256
-                    && quota.chars().allMatch(character -> character >= 0x20 && character <= 0x7e)
-                    && quotaCapacity > 0 && quotaCapacity <= MAX_EXACT_LUA_INTEGER
-                    && quotaCost > 0 && quotaCost <= MAX_EXACT_LUA_INTEGER
-                    && maxAttempts >= 1 && maxAttempts <= 2
-                    && wholeMillisecondsBetween(replayWindow, 1500, 300_000)
-                    && physicalCapacity > 0 && physicalCapacity <= MAX_EXACT_LUA_INTEGER
+            return physicalCapacity > 0 && physicalCapacity <= MAX_EXACT_LUA_INTEGER
                     && wholeMillisecondsBetween(physicalWindow, 1, 300_000);
         }
 

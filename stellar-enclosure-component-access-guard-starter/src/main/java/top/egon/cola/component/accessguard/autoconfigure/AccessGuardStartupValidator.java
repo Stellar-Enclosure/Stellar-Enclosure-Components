@@ -8,11 +8,8 @@ import top.egon.cola.component.accessguard.adapter.aop.GuardBinding;
 import top.egon.cola.component.accessguard.adapter.aop.GuardBindingResolver;
 import top.egon.cola.component.accessguard.core.plan.GuardPlan;
 import top.egon.cola.component.accessguard.core.plan.GuardPlanResolver;
-import top.egon.cola.component.accessguard.core.plan.GuardPlanValidator;
-import top.egon.cola.component.accessguard.execution.FallbackMethodCache;
-import top.egon.cola.component.accessguard.execution.JsonRejectValueParser;
-import top.egon.cola.component.accessguard.store.AccessGuardStorageIntegration;
 import top.egon.cola.component.accessguard.execution.reactive.ReactiveGuardExecutor;
+import top.egon.cola.component.accessguard.store.AccessGuardStorageIntegration;
 import top.egon.cola.component.common.core.validation.BaseValidator;
 import top.egon.cola.component.common.core.validation.ValidationUtils;
 
@@ -27,10 +24,7 @@ public final class AccessGuardStartupValidator extends BaseValidator implements 
 
     private final AccessGuardProperties properties;
     private final GuardPlanResolver planResolver;
-    private final GuardPlanValidator planValidator;
     private final GuardBindingResolver bindingResolver;
-    private final FallbackMethodCache fallbackCache;
-    private final JsonRejectValueParser jsonParser;
     private final ListableBeanFactory beanFactory;
     private final ObjectProvider<AccessGuardStorageIntegration> storageIntegrations;
     private final ObjectProvider<ReactiveGuardExecutor> reactiveExecutors;
@@ -39,10 +33,7 @@ public final class AccessGuardStartupValidator extends BaseValidator implements 
     public AccessGuardStartupValidator(
             AccessGuardProperties properties,
             GuardPlanResolver planResolver,
-            GuardPlanValidator planValidator,
             GuardBindingResolver bindingResolver,
-            FallbackMethodCache fallbackCache,
-            JsonRejectValueParser jsonParser,
             ListableBeanFactory beanFactory,
             ObjectProvider<AccessGuardStorageIntegration> storageIntegrations,
             ObjectProvider<ReactiveGuardExecutor> reactiveExecutors,
@@ -50,10 +41,7 @@ public final class AccessGuardStartupValidator extends BaseValidator implements 
     ) {
         this.properties = Objects.requireNonNull(properties, "properties");
         this.planResolver = Objects.requireNonNull(planResolver, "planResolver");
-        this.planValidator = Objects.requireNonNull(planValidator, "planValidator");
         this.bindingResolver = Objects.requireNonNull(bindingResolver, "bindingResolver");
-        this.fallbackCache = Objects.requireNonNull(fallbackCache, "fallbackCache");
-        this.jsonParser = Objects.requireNonNull(jsonParser, "jsonParser");
         this.beanFactory = Objects.requireNonNull(beanFactory, "beanFactory");
         this.storageIntegrations = Objects.requireNonNull(storageIntegrations, "storageIntegrations");
         this.reactiveExecutors = Objects.requireNonNull(reactiveExecutors, "reactiveExecutors");
@@ -119,7 +107,6 @@ public final class AccessGuardStartupValidator extends BaseValidator implements 
         }
         GuardPlan plan = planResolver.resolve(binding.ruleId()).plan();
         validateDedicatedBinding(binding, plan);
-        planValidator.validateExecution(method, plan, fallbackCache, jsonParser);
     }
 
     private static boolean isReactive(Method method) {
@@ -132,35 +119,17 @@ public final class AccessGuardStartupValidator extends BaseValidator implements 
         if (binding.kind() == GuardBinding.Kind.ACCESS) {
             return;
         }
-        int enabled = enabledPolicyCount(plan);
-        boolean expected = switch (binding.kind()) {
-            case ALLOW_LIST -> plan.admission().allowList().enabled();
-            case RATE_LIMIT -> plan.admission().rateLimit().enabled();
-            case TIME_LIMIT -> plan.execution().timeLimit().enabled();
-            case ACCESS -> true;
-        };
-        if (!expected || enabled != 1) {
+        if (binding.kind() == GuardBinding.Kind.ALLOW_LIST && !plan.admission().allowList().enabled()) {
             throw new IllegalStateException(
-                    "A dedicated guard annotation must bind a single matching policy: " + binding.ruleId());
+                    "Dedicated @AllowListGuard binding requires allow-list to be enabled for rule " + plan.id());
         }
     }
 
-    private static int enabledPolicyCount(GuardPlan plan) {
-        int count = 0;
-        count += plan.admission().denyList().enabled() ? 1 : 0;
-        count += plan.admission().allowList().enabled() ? 1 : 0;
-        count += plan.admission().penaltyBox().enabled() ? 1 : 0;
-        count += plan.admission().rateLimit().enabled() ? 1 : 0;
-        count += plan.execution().timeLimit().enabled() ? 1 : 0;
-        return count;
-    }
-
-    private static List<Method> allMethods(Class<?> type) {
-        Set<Method> methods = new LinkedHashSet<>();
+    private static Set<Method> allMethods(Class<?> type) {
+        Set<Method> methods = new LinkedHashSet<>(Arrays.asList(type.getMethods()));
         for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
             methods.addAll(Arrays.asList(current.getDeclaredMethods()));
         }
-        methods.addAll(Arrays.asList(type.getMethods()));
-        return List.copyOf(methods);
+        return methods;
     }
 }

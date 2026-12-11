@@ -18,57 +18,42 @@ class RpcAccessGuardExceptionMapperTest {
             new RpcAccessGuardExceptionMapper();
 
     @Test
-    void mapsRateLimitRejectionToProviderResourceExhausted() {
-        StatusRuntimeException mapped = mapper.map(new AccessGuardRejectedException(
-                GuardOutcome.rejected(
-                        "rpc.order.create",
-                        GuardDecision.RATE_LIMITED,
-                        "rate-limit",
-                        1L)))
+    void mapsDenyAndAllowRejectionsToPermissionDenied() {
+        StatusRuntimeException deny = mapper.map(new AccessGuardRejectedException(
+                GuardOutcome.rejected("rpc.order.create", GuardDecision.DENY_LIST_HIT, "deny-list", 1L)))
                 .orElseThrow();
+        assertThat(deny.getStatus().getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
+        assertThat(RpcFailureStage.from(deny.getTrailers())).contains(RpcFailureStage.PROVIDER);
+        assertThat(deny.getTrailers().get(RpcMetadataKeys.ERROR_TYPE)).isEqualTo("access-guard");
 
-        assertThat(mapped.getStatus().getCode()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED);
-        assertThat(mapped.getStatus().getDescription())
-                .isEqualTo("RPC provider rate limited");
-        assertThat(mapped.getTrailers()).isNotNull();
-        assertThat(RpcFailureStage.from(mapped.getTrailers()))
-                .contains(RpcFailureStage.PROVIDER);
-        assertThat(mapped.getTrailers().get(RpcMetadataKeys.ERROR_TYPE))
-                .isEqualTo("rate-limit");
+        StatusRuntimeException allowMiss = mapper.map(new AccessGuardRejectedException(
+                GuardOutcome.rejected("rpc.order.create", GuardDecision.ALLOW_LIST_MISS, "allow-list", 1L)))
+                .orElseThrow();
+        assertThat(allowMiss.getStatus().getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
     }
 
     @Test
-    void mapsQuotaExhaustionToASeparateProviderResourceExhaustedType() {
-        StatusRuntimeException mapped = mapper.map(new AccessGuardRejectedException(GuardOutcome.rejected(
-                "sensitive-rule", GuardDecision.RATE_LIMITED, "quota", 1L))).orElseThrow();
-        assertThat(mapped.getStatus().getCode()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED);
-        assertThat(mapped.getStatus().getDescription()).isEqualTo("RPC provider quota exhausted");
-        assertThat(RpcFailureStage.from(mapped.getTrailers())).contains(RpcFailureStage.PROVIDER);
-        assertThat(mapped.getTrailers().get(RpcMetadataKeys.ERROR_TYPE)).isEqualTo("quota");
+    void mapsEmergencyBlockToUnavailable() {
+        StatusRuntimeException mapped = mapper.map(new AccessGuardRejectedException(
+                GuardOutcome.rejected("sensitive-rule", GuardDecision.EMERGENCY_BLOCKED, "emergency-block", 1L)))
+                .orElseThrow();
+        assertThat(mapped.getStatus().getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+        assertThat(mapped.getTrailers().get(RpcMetadataKeys.ERROR_TYPE)).isEqualTo("emergency-block");
         assertThat(mapped.getMessage()).doesNotContain("sensitive-rule");
     }
 
     @Test
-    void unavailableQuotaStoreDoesNotExposeTheRawErrorOrLookLikeExhaustedQuota() {
+    void mapsStoreOperationExceptionToUnavailableWithoutLeakingDetails() {
         StatusRuntimeException mapped = mapper.map(new StoreOperationException(
                 "sensitive-redis-address", new IllegalStateException("secret credential"))).orElseThrow();
         assertThat(mapped.getStatus().getCode()).isEqualTo(Status.Code.UNAVAILABLE);
-        assertThat(mapped.getStatus().getDescription()).isEqualTo("RPC provider quota store is unavailable");
-        assertThat(RpcFailureStage.from(mapped.getTrailers())).contains(RpcFailureStage.PROVIDER);
-        assertThat(mapped.getTrailers().get(RpcMetadataKeys.ERROR_TYPE))
-                .isEqualTo(RpcMetadataKeys.QUOTA_STORE_ERROR_TYPE);
+        assertThat(mapped.getTrailers().get(RpcMetadataKeys.ERROR_TYPE)).isEqualTo("access-guard-store");
         assertThat(mapped.getMessage()).doesNotContain("sensitive-redis-address", "secret credential");
         assertThat(mapped.getCause()).isNull();
     }
 
     @Test
-    void delegatesOtherGuardDecisionsAndUnknownFailures() {
-        assertThat(mapper.map(new AccessGuardRejectedException(GuardOutcome.rejected(
-                "rpc.order.create",
-                GuardDecision.DENY_LIST_HIT,
-                "deny-list",
-                1L)))).isEmpty();
-        assertThat(mapper.map(new IllegalStateException("business failure")))
-                .isEmpty();
+    void ignoresNonAccessGuardFailures() {
+        assertThat(mapper.map(new IllegalStateException("business failure"))).isEmpty();
     }
 }

@@ -17,12 +17,9 @@ public record GuardBinding(String ruleId, String key, Kind kind) {
 
     public enum Kind implements EgonEnum {
         ACCESS(0, "ACCESS"),
-        ALLOW_LIST(1, "ALLOW_LIST"),
-        RATE_LIMIT(2, "RATE_LIMIT"),
-        TIME_LIMIT(3, "TIME_LIMIT");
+        ALLOW_LIST(1, "ALLOW_LIST");
 
         private final int code;
-
         private final String message;
 
         Kind(int code, String message) {

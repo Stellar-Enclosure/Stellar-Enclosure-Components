@@ -8,7 +8,6 @@ import top.egon.cola.component.accessguard.core.GuardEntryType;
 import top.egon.cola.component.accessguard.core.GuardInvocation;
 import top.egon.cola.component.accessguard.core.GuardInvocationKind;
 import top.egon.cola.component.accessguard.core.GuardOutcome;
-import top.egon.cola.component.accessguard.execution.MethodHandleFallbackHandler;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -37,9 +36,6 @@ public final class DefaultAccessGuardClient implements AccessGuardClient {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(operation, "operation");
         Map<String, Object> attributes = new LinkedHashMap<>(request.attributes());
-        if (request.fallback() != null) {
-            attributes.put(MethodHandleFallbackHandler.PROGRAMMATIC_FALLBACK_ATTRIBUTE, request.fallback());
-        }
         return new GuardInvocation(
                 request.ruleId(),
                 null,

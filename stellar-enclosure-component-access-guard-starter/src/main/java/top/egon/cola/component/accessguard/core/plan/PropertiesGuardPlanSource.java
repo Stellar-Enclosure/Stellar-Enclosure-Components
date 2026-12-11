@@ -3,12 +3,12 @@ package top.egon.cola.component.accessguard.core.plan;
 import top.egon.cola.component.accessguard.autoconfigure.AccessGuardProperties;
 import top.egon.cola.component.accessguard.core.failure.FailurePoint;
 import top.egon.cola.component.accessguard.core.failure.FailurePolicy;
-import top.egon.cola.component.accessguard.execution.RejectionMode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -16,15 +16,23 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
+/**
+ * Property-backed {@link GuardPlanSource} with atomic hot-refresh support (for Tianshu dynamic switches).
+ */
 public final class PropertiesGuardPlanSource implements GuardPlanSource {
 
-    private final AccessGuardProperties properties;
+    private final AtomicReference<AccessGuardProperties> propertiesRef;
+    private final AtomicLong versionCounter = new AtomicLong(0L);
     private final Map<String, GuardPlanSnapshot> cache = new ConcurrentHashMap<>();
+    private final List<Consumer<GuardPlanSnapshot>> listeners = new CopyOnWriteArrayList<>();
 
     public PropertiesGuardPlanSource(AccessGuardProperties properties) {
-        this.properties = Objects.requireNonNull(properties, "properties");
+        this.propertiesRef = new AtomicReference<>(Objects.requireNonNull(properties, "properties"));
     }
 
     @Override
@@ -37,6 +45,36 @@ public final class PropertiesGuardPlanSource implements GuardPlanSource {
         return 0;
     }
 
+    public AccessGuardProperties currentProperties() {
+        return propertiesRef.get();
+    }
+
+    public boolean isGlobalEnabled() {
+        return propertiesRef.get().isEnabled();
+    }
+
+    /**
+     * Atomically replaces the active properties snapshot and pushes updated plans to all subscribers.
+     */
+    public synchronized long refresh(AccessGuardProperties updated) {
+        Objects.requireNonNull(updated, "updated");
+        long nextVersion = versionCounter.incrementAndGet();
+        propertiesRef.set(updated);
+        cache.clear();
+        updated.getRules().forEach((rawId, rule) -> {
+            if (rawId == null || rawId.isBlank() || rule == null) {
+                return;
+            }
+            String ruleId = rawId.trim();
+            GuardPlanSnapshot snapshot = compile(updated, ruleId, rule, nextVersion);
+            cache.put(ruleId, snapshot);
+            for (Consumer<GuardPlanSnapshot> listener : listeners) {
+                listener.accept(snapshot);
+            }
+        });
+        return nextVersion;
+    }
+
     @Override
     public Optional<GuardPlanSnapshot> current(String ruleId) {
         if (ruleId == null || ruleId.isBlank()) {
@@ -47,23 +85,30 @@ public final class PropertiesGuardPlanSource implements GuardPlanSource {
         if (cached != null) {
             return Optional.of(cached);
         }
+        AccessGuardProperties properties = propertiesRef.get();
         AccessGuardProperties.Rule rule = properties.getRules().get(normalized);
         if (rule == null) {
             return Optional.empty();
         }
-        GuardPlanSnapshot compiled = compile(normalized, rule);
+        GuardPlanSnapshot compiled = compile(properties, normalized, rule, versionCounter.get());
         GuardPlanSnapshot existing = cache.putIfAbsent(normalized, compiled);
         return Optional.of(existing != null ? existing : compiled);
     }
 
     @Override
     public AutoCloseable subscribe(Consumer<GuardPlanSnapshot> listener) {
-        return () -> {
-        };
+        Objects.requireNonNull(listener, "listener");
+        listeners.add(listener);
+        return () -> listeners.remove(listener);
     }
 
-    private GuardPlanSnapshot compile(String ruleId, AccessGuardProperties.Rule rule) {
-        GuardPlan plan = toPlan(ruleId, rule);
+    private GuardPlanSnapshot compile(
+            AccessGuardProperties properties,
+            String ruleId,
+            AccessGuardProperties.Rule rule,
+            long version
+    ) {
+        GuardPlan plan = toPlan(properties, ruleId, rule);
         String secret = properties.getKey().getHmacSecret();
         String stateVersion = stateFingerprint(plan, secret);
         String configFingerprint = configFingerprint(plan, secret);
@@ -71,10 +116,10 @@ public final class PropertiesGuardPlanSource implements GuardPlanSource {
                 plan.id(), plan.enabled(), plan.key(), plan.admission(), plan.execution(),
                 plan.failurePolicies(), plan.observability(), stateVersion);
         return new GuardPlanSnapshot(
-                ruleId, 0L, Instant.now(), name(), versionedPlan, configFingerprint);
+                ruleId, version, Instant.now(), name(), versionedPlan, configFingerprint);
     }
 
-    private GuardPlan toPlan(String ruleId, AccessGuardProperties.Rule rule) {
+    private GuardPlan toPlan(AccessGuardProperties properties, String ruleId, AccessGuardProperties.Rule rule) {
         List<String> contributors = rule.getKey().getContributors().isEmpty()
                 ? properties.getKey().getContributors()
                 : rule.getKey().getContributors();
@@ -84,48 +129,51 @@ public final class PropertiesGuardPlanSource implements GuardPlanSource {
                 properties.getKey().getHmacSecret(),
                 properties.getKey().getHeaders(),
                 properties.getKey().getMaxPartLength());
+
+        List<String> mergedDenyKeys = new ArrayList<>();
+        if (properties.getGlobalStaticDeny() != null && properties.getGlobalStaticDeny().getKeys() != null) {
+            mergedDenyKeys.addAll(properties.getGlobalStaticDeny().getKeys());
+        }
+        if (rule.getDenyList().getStaticKeys() != null) {
+            mergedDenyKeys.addAll(rule.getDenyList().getStaticKeys());
+        }
+        List<String> mergedDenyCidrs = new ArrayList<>();
+        if (properties.getGlobalStaticDeny() != null && properties.getGlobalStaticDeny().getCidrs() != null) {
+            mergedDenyCidrs.addAll(properties.getGlobalStaticDeny().getCidrs());
+        }
+        if (rule.getDenyList().getStaticCidrs() != null) {
+            mergedDenyCidrs.addAll(rule.getDenyList().getStaticCidrs());
+        }
+        boolean effectiveDenyEnabled = rule.getDenyList().isEnabled()
+                || !mergedDenyKeys.isEmpty()
+                || !mergedDenyCidrs.isEmpty();
+
         AdmissionConfig admission = new AdmissionConfig(
                 new AdmissionConfig.DenyListConfig(
-                        rule.getDenyList().isEnabled(), rule.getDenyList().getDataVersion()),
+                        effectiveDenyEnabled,
+                        rule.getDenyList().getDataVersion(),
+                        mergedDenyKeys,
+                        mergedDenyCidrs),
                 new AdmissionConfig.AllowListConfig(
                         rule.getAllowList().isEnabled(),
                         rule.getAllowList().getMode(),
-                        rule.getAllowList().getDataVersion()),
-                new AdmissionConfig.PenaltyBoxConfig(
-                        rule.getPenaltyBox().isEnabled(),
-                        rule.getPenaltyBox().getThreshold(),
-                        rule.getPenaltyBox().getViolationTtl(),
-                        rule.getPenaltyBox().getPenaltyTtl()),
-                new AdmissionConfig.RateLimitConfig(
-                        rule.getRateLimit().isEnabled(),
-                        rule.getRateLimit().getAlgorithm(),
-                        rule.getRateLimit().getCapacity(),
-                        rule.getRateLimit().getRefillTokens(),
-                        rule.getRateLimit().getRefillPeriod(),
-                        rule.getRateLimit().getRequestedTokens()));
-        RejectionMode rejectionMode = rule.getRejection().getMode() == null
-                ? properties.getDefaults().getRejection()
-                : rule.getRejection().getMode();
-        ExecutionConfig execution = new ExecutionConfig(
-                new ExecutionConfig.TimeLimitConfig(
-                        rule.getTimeLimit().isEnabled(),
-                        rule.getTimeLimit().getMode(),
-                        rule.getTimeLimit().getExecutor(),
-                        rule.getTimeLimit().getTimeout(),
-                        rule.getTimeLimit().isCancelRunningTask()),
-                new ExecutionConfig.RejectionConfig(
-                        rejectionMode,
-                        rule.getRejection().getFallbackMethod(),
-                        rule.getRejection().getReturnJson(),
-                        rule.getRejection().isHandleBusinessException()));
+                        rule.getAllowList().getDataVersion(),
+                        rule.getAllowList().getStaticKeys(),
+                        rule.getAllowList().getStaticCidrs()));
+
+        GuardMode mode = rule.getMode() == null ? properties.getDefaultMode() : rule.getMode();
+        ExecutionConfig execution = new ExecutionConfig(mode, rule.isEmergencyBlockAll());
+
         AccessGuardProperties.Failures failure = rule.getFailurePolicies();
         EnumMap<FailurePoint, FailurePolicy> policies = new EnumMap<>(FailurePoint.class);
         policies.put(FailurePoint.KEY_RESOLUTION, failure.getKeyResolution());
         policies.put(FailurePoint.DENY_LIST_STORE, failure.getDenyListStore());
         policies.put(FailurePoint.ALLOW_LIST_STORE, failure.getAllowListStore());
-        policies.put(FailurePoint.PENALTY_STORE, failure.getPenaltyStore());
-        policies.put(FailurePoint.RATE_LIMIT_BACKEND, failure.getRateLimitBackend());
+
         AccessGuardProperties.Observability observability = rule.getObservability();
+        double sampleRate = observability.getRiskSuccessSampleRate() != null
+                ? observability.getRiskSuccessSampleRate()
+                : properties.getRiskAudit().getDefaultSuccessSampleRate();
         return new GuardPlan(
                 ruleId,
                 rule.isEnabled(),
@@ -138,21 +186,17 @@ public final class PropertiesGuardPlanSource implements GuardPlanSource {
                         observability.isStageEvents(),
                         observability.isMetrics(),
                         observability.isLogging(),
-                        observability.isEndpoint()),
+                        observability.isEndpoint(),
+                        observability.isRiskAudit(),
+                        sampleRate),
                 "pending");
     }
 
-    /**
-     * State version only includes state-affecting fields (identity key, penalty, rate-limit, secret)
-     * so toggling logging/metrics/rejection/timeout never invalidates active distributed buckets or bans.
-     */
     public static String stateFingerprint(GuardPlan plan, String secret) {
         String stateDescriptor = plan.id()
                 + "|key=" + plan.key().contributors()
                 + "|headers=" + plan.key().headers()
-                + "|maxPart=" + plan.key().maxPartLength()
-                + "|penalty=" + plan.admission().penaltyBox()
-                + "|rateLimit=" + plan.admission().rateLimit();
+                + "|maxPart=" + plan.key().maxPartLength();
         return sha256(stateDescriptor, secret);
     }
 

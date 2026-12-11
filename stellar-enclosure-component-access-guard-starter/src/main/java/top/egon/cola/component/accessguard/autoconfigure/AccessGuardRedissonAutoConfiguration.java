@@ -1,9 +1,7 @@
 package top.egon.cola.component.accessguard.autoconfigure;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.ListableBeanFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -13,23 +11,12 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 import top.egon.cola.component.accessguard.store.AccessGuardStorageIntegration;
 import top.egon.cola.component.accessguard.store.AllowListStore;
-import top.egon.cola.component.accessguard.store.CombinedPenaltyRateLimitBackend;
 import top.egon.cola.component.accessguard.store.DenyListStore;
-import top.egon.cola.component.accessguard.store.LogicalQuotaBackend;
-import top.egon.cola.component.accessguard.store.PenaltyStore;
-import top.egon.cola.component.accessguard.store.RateLimitBackend;
 import top.egon.cola.component.accessguard.store.local.LocalAllowListStore;
 import top.egon.cola.component.accessguard.store.local.LocalDenyListStore;
-import top.egon.cola.component.accessguard.store.local.LocalPenaltyStore;
-import top.egon.cola.component.accessguard.store.local.LocalRateLimitBackend;
 import top.egon.cola.component.accessguard.store.redisson.AccessGuardRedisKeyFactory;
 import top.egon.cola.component.accessguard.store.redisson.RedissonAllowListStore;
-import top.egon.cola.component.accessguard.store.redisson.RedissonCombinedPenaltyRateLimitBackend;
 import top.egon.cola.component.accessguard.store.redisson.RedissonDenyListStore;
-import top.egon.cola.component.accessguard.store.redisson.RedissonGuardPlanSource;
-import top.egon.cola.component.accessguard.store.redisson.RedissonLogicalQuotaBackend;
-import top.egon.cola.component.accessguard.store.redisson.RedissonPenaltyStore;
-import top.egon.cola.component.accessguard.store.redisson.RedissonRateLimitBackend;
 
 import java.util.Arrays;
 
@@ -86,7 +73,9 @@ public class AccessGuardRedissonAutoConfiguration {
         return new RedissonDenyListStore(
                 selected.client(),
                 keyFactory,
-                redisson.isListCacheEnabled(),
+                redisson.isListMirrorEnabled(),
+                redisson.getListMirrorMaxEntries(),
+                redisson.getListMirrorSyncInterval(),
                 redisson.getListCacheTtl(),
                 redisson.getListCacheMaxEntries());
     }
@@ -102,68 +91,11 @@ public class AccessGuardRedissonAutoConfiguration {
         return new RedissonAllowListStore(
                 selected.client(),
                 keyFactory,
-                redisson.isListCacheEnabled(),
+                redisson.isListMirrorEnabled(),
+                redisson.getListMirrorMaxEntries(),
+                redisson.getListMirrorSyncInterval(),
                 redisson.getListCacheTtl(),
                 redisson.getListCacheMaxEntries());
-    }
-
-    @Bean
-    @ConditionalOnMissingBean(value = PenaltyStore.class, ignored = LocalPenaltyStore.class)
-    RedissonPenaltyStore accessGuardRedissonPenaltyStore(
-            SelectedRedissonClient selected,
-            AccessGuardRedisKeyFactory keyFactory
-    ) {
-        return new RedissonPenaltyStore(selected.client(), keyFactory);
-    }
-
-    @Bean
-    @ConditionalOnMissingBean(value = RateLimitBackend.class, ignored = LocalRateLimitBackend.class)
-    RedissonRateLimitBackend accessGuardRedissonRateLimitBackend(
-            SelectedRedissonClient selected,
-            AccessGuardRedisKeyFactory keyFactory,
-            AccessGuardProperties properties
-    ) {
-        return new RedissonRateLimitBackend(
-                selected.client(), keyFactory, properties.getRedisson().getIdleTtl());
-    }
-
-    @Bean
-    @ConditionalOnMissingBean(CombinedPenaltyRateLimitBackend.class)
-    RedissonCombinedPenaltyRateLimitBackend accessGuardRedissonCombinedBackend(
-            SelectedRedissonClient selected,
-            AccessGuardRedisKeyFactory keyFactory,
-            AccessGuardProperties properties
-    ) {
-        return new RedissonCombinedPenaltyRateLimitBackend(
-                selected.client(), keyFactory, properties.getRedisson().getIdleTtl());
-    }
-
-    @Bean(name = "accessGuardLogicalQuotaBackend")
-    @ConditionalOnMissingBean(LogicalQuotaBackend.class)
-    RedissonLogicalQuotaBackend accessGuardLogicalQuotaBackend(
-            SelectedRedissonClient selected,
-            AccessGuardRedisKeyFactory keyFactory
-    ) {
-        return new RedissonLogicalQuotaBackend(selected.client(), keyFactory);
-    }
-
-    @Bean
-    @ConditionalOnMissingBean
-    @ConditionalOnProperty(
-            prefix = AccessGuardProperties.PREFIX + ".redisson",
-            name = "dynamic-plans-enabled",
-            havingValue = "true")
-    RedissonGuardPlanSource accessGuardRedissonPlanSource(
-            SelectedRedissonClient selected,
-            AccessGuardRedisKeyFactory keyFactory,
-            AccessGuardProperties properties,
-            ObjectProvider<ObjectMapper> objectMapperProvider
-    ) {
-        if (!properties.getRedisson().isDynamicPlansEnabled()) {
-            throw new IllegalStateException("Redisson dynamic plans are disabled");
-        }
-        ObjectMapper mapper = objectMapperProvider.getIfAvailable(ObjectMapper::new);
-        return new RedissonGuardPlanSource(selected.client(), keyFactory, properties, mapper);
     }
 
     @Bean
@@ -181,19 +113,23 @@ public class AccessGuardRedissonAutoConfiguration {
             }
             return beanFactory.getBean(names[0], RedissonClient.class);
         }
-        String beanName = configuredName.trim();
-        if (!beanFactory.containsBean(beanName)) {
-            throw new IllegalStateException("Configured RedissonClient bean '" + beanName + "' was not found");
-        }
-        Class<?> beanType = beanFactory.getType(beanName, false);
-        if (beanType == null || !RedissonClient.class.isAssignableFrom(beanType)) {
+        if (!beanFactory.containsBean(configuredName)) {
             throw new IllegalStateException(
-                    "Configured bean '" + beanName + "' must be a RedissonClient but was "
-                            + (beanType == null ? "unknown" : beanType.getName()));
+                    "REDISSON storage could not find RedissonClient bean '" + configuredName + "'");
         }
-        return beanFactory.getBean(beanName, RedissonClient.class);
+        return beanFactory.getBean(configuredName, RedissonClient.class);
     }
 
-    record SelectedRedissonClient(RedissonClient client) {
+    static final class SelectedRedissonClient {
+
+        private final RedissonClient client;
+
+        private SelectedRedissonClient(RedissonClient client) {
+            this.client = client;
+        }
+
+        RedissonClient client() {
+            return client;
+        }
     }
 }

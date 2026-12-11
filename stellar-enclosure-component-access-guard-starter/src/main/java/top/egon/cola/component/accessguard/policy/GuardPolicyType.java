@@ -4,20 +4,17 @@ import top.egon.cola.component.accessguard.core.failure.FailurePoint;
 import top.egon.cola.component.common.core.enums.EgonEnum;
 
 import java.util.List;
+import java.util.Objects;
 
 public enum GuardPolicyType implements EgonEnum {
-    DENY_LIST(0, "deny-list", FailurePoint.DENY_LIST_STORE),
-    ALLOW_LIST(1, "allow-list", FailurePoint.ALLOW_LIST_STORE),
-    PENALTY_BOX(2, "penalty-box", FailurePoint.PENALTY_STORE),
-    RATE_LIMIT(3, "rate-limit", FailurePoint.RATE_LIMIT_BACKEND);
+    ALLOW_LIST(0, "allow-list", FailurePoint.ALLOW_LIST_STORE),
+    DENY_LIST(1, "deny-list", FailurePoint.DENY_LIST_STORE);
 
     private static final List<GuardPolicyType> CANONICAL_ORDER =
-            List.of(DENY_LIST, ALLOW_LIST, PENALTY_BOX, RATE_LIMIT);
+            List.of(ALLOW_LIST, DENY_LIST);
 
     private final int code;
-
     private final String id;
-
     private final FailurePoint failurePoint;
 
     GuardPolicyType(int code, String id, FailurePoint failurePoint) {
@@ -26,7 +23,7 @@ public enum GuardPolicyType implements EgonEnum {
         }
         this.code = code;
         this.id = id;
-        this.failurePoint = java.util.Objects.requireNonNull(failurePoint, "failurePoint");
+        this.failurePoint = Objects.requireNonNull(failurePoint, "failurePoint");
     }
 
     @Override

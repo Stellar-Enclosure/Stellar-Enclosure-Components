@@ -10,14 +10,10 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.validation.autoconfigure.ValidationAutoConfiguration;
 import org.springframework.context.annotation.Bean;
-import top.egon.cola.component.accessguard.store.LogicalQuotaBackend;
-import top.egon.cola.component.accessguard.store.RateLimitBackend;
 import top.egon.cola.component.common.core.validation.ValidationUtils;
-import top.egon.cola.component.rpc.provider.server.RpcAdmissionIdentityResolver;
 import top.egon.cola.component.rpc.provider.server.RpcAccessGuardExceptionMapper;
-import top.egon.cola.component.rpc.provider.server.RpcProviderAdmissionComponent;
 
-/** Optional, class-safe Access Guard to RPC Provider adapter. */
+/** Optional, class-safe Access Guard to RPC Provider exception mapping adapter. */
 @AutoConfiguration(
         after = ValidationAutoConfiguration.class,
         afterName = {
@@ -25,9 +21,7 @@ import top.egon.cola.component.rpc.provider.server.RpcProviderAdmissionComponent
                 "top.egon.cola.component.accessguard.autoconfigure.AccessGuardAopAutoConfiguration"
         })
 @ConditionalOnClass(name = {
-        "top.egon.cola.component.accessguard.common.exception.AccessGuardRejectedException",
-        "top.egon.cola.component.accessguard.store.RateLimitBackend",
-        "top.egon.cola.component.accessguard.store.LogicalQuotaBackend"
+        "top.egon.cola.component.accessguard.common.exception.AccessGuardRejectedException"
 })
 @EnableConfigurationProperties(EgonRpcProperties.class)
 @ConditionalOnProperty(
@@ -48,16 +42,5 @@ public class RpcAccessGuardAutoConfiguration {
     @ConditionalOnMissingBean(RpcAccessGuardExceptionMapper.class)
     public RpcAccessGuardExceptionMapper rpcAccessGuardExceptionMapper() {
         return new RpcAccessGuardExceptionMapper();
-    }
-
-    @Bean(name = "rpcProviderAdmissionComponent")
-    @ConditionalOnProperty(prefix = "egon.cola.component.rpc.provider.admission", name = "enabled", havingValue = "true")
-    public RpcProviderAdmissionComponent rpcProviderAdmissionComponent(
-            RpcAdmissionIdentityResolver identityResolver,
-            RateLimitBackend physicalRateBackend,
-            LogicalQuotaBackend logicalQuotaBackend,
-            EgonRpcProperties properties) {
-        return new RpcProviderAdmissionComponent(identityResolver, physicalRateBackend, logicalQuotaBackend,
-                properties.getProvider().getAdmission());
     }
 }

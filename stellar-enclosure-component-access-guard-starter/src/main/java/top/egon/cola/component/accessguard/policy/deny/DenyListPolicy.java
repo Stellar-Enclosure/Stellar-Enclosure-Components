@@ -30,9 +30,10 @@ public final class DenyListPolicy implements GuardPolicy {
         if (!config.enabled()) {
             return PolicyResult.pass();
         }
-        return store.containsEffective(context.ruleId(), config.dataVersion(), context.keyHash(), context.clientIp())
-                ? PolicyResult.reject(GuardDecision.DENY_LIST_HIT)
-                : PolicyResult.pass();
+        boolean hit = config.matchesStatic(context.keyHash(), context.rawSubject(), context.clientIp())
+                || store.containsEffective(
+                context.ruleId(), config.dataVersion(), context.keyHash(), context.clientIp());
+        return hit ? PolicyResult.reject(GuardDecision.DENY_LIST_HIT) : PolicyResult.pass();
     }
 
     @Override
@@ -40,6 +41,9 @@ public final class DenyListPolicy implements GuardPolicy {
         AdmissionConfig.DenyListConfig config = admission.denyList();
         if (!config.enabled()) {
             return CompletableFuture.completedFuture(PolicyResult.pass());
+        }
+        if (config.matchesStatic(context.keyHash(), context.rawSubject(), context.clientIp())) {
+            return CompletableFuture.completedFuture(PolicyResult.reject(GuardDecision.DENY_LIST_HIT));
         }
         return store.containsEffectiveAsync(
                         context.ruleId(), config.dataVersion(), context.keyHash(), context.clientIp())

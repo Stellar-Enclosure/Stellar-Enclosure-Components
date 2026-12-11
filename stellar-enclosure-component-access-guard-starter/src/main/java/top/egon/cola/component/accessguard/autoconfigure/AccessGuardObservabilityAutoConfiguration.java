@@ -1,6 +1,5 @@
 package top.egon.cola.component.accessguard.autoconfigure;
 
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -14,11 +13,8 @@ import top.egon.cola.component.accessguard.observability.CompositeGuardEventPubl
 import top.egon.cola.component.accessguard.observability.GuardEventListener;
 import top.egon.cola.component.accessguard.observability.GuardEventPublisher;
 import top.egon.cola.component.accessguard.observability.LoggingGuardEventListener;
-import top.egon.cola.component.accessguard.store.local.LocalPenaltyStore;
-import top.egon.cola.component.accessguard.store.local.LocalRateLimitBackend;
 
 import java.util.List;
-import java.util.function.IntSupplier;
 
 @AutoConfiguration(after = AccessGuardCoreAutoConfiguration.class)
 @EnableConfigurationProperties(AccessGuardProperties.class)
@@ -50,24 +46,10 @@ public class AccessGuardObservabilityAutoConfiguration {
         @ConditionalOnMissingBean(type = "top.egon.cola.component.accessguard.observability.MicrometerGuardEventListener")
         top.egon.cola.component.accessguard.observability.MicrometerGuardEventListener
                 accessGuardMicrometerEventListener(
-                        io.micrometer.core.instrument.MeterRegistry registry,
-                        ObjectProvider<LocalPenaltyStore> penaltyStore,
-                        ObjectProvider<LocalRateLimitBackend> rateLimitBackend
+                        io.micrometer.core.instrument.MeterRegistry registry
                 ) {
-            LocalPenaltyStore penalty = penaltyStore.getIfAvailable();
-            LocalRateLimitBackend rateLimit = rateLimitBackend.getIfAvailable();
             return new top.egon.cola.component.accessguard.observability.MicrometerGuardEventListener(
-                    registry,
-                    sizeSupplier(penalty),
-                    sizeSupplier(rateLimit));
-        }
-
-        private static IntSupplier sizeSupplier(LocalPenaltyStore store) {
-            return store == null ? null : store::size;
-        }
-
-        private static IntSupplier sizeSupplier(LocalRateLimitBackend backend) {
-            return backend == null ? null : backend::size;
+                    registry, null, null);
         }
     }
 
@@ -80,17 +62,9 @@ public class AccessGuardObservabilityAutoConfiguration {
         @ConditionalOnMissingBean(type = "top.egon.cola.component.accessguard.observability.AccessGuardEndpoint")
         top.egon.cola.component.accessguard.observability.AccessGuardEndpoint accessGuardEndpoint(
                 AccessGuardProperties properties,
-                GuardPlanResolver resolver,
-                ObjectProvider<LocalPenaltyStore> penaltyStore,
-                ObjectProvider<LocalRateLimitBackend> rateLimitBackend
+                GuardPlanResolver resolver
         ) {
-            LocalPenaltyStore penalty = penaltyStore.getIfAvailable();
-            LocalRateLimitBackend rateLimit = rateLimitBackend.getIfAvailable();
-            return new top.egon.cola.component.accessguard.observability.AccessGuardEndpoint(
-                    properties,
-                    resolver,
-                    penalty == null ? () -> 0 : penalty::size,
-                    rateLimit == null ? () -> 0 : rateLimit::size);
+            return new top.egon.cola.component.accessguard.observability.AccessGuardEndpoint(properties, resolver);
         }
     }
 }

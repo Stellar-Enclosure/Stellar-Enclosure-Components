@@ -26,7 +26,7 @@ class AccessGuardConfigurationSurfaceTest {
             "enabled",
             "engine",
             "storage",
-            "defaults.rejection",
+            "defaultMode",
             "key.contributors",
             "key.trustedProxies",
             "key.headers",
@@ -35,67 +35,56 @@ class AccessGuardConfigurationSurfaceTest {
             "redisson.clientBeanName",
             "redisson.keyPrefix",
             "redisson.application",
-            "redisson.idleTtl",
-            "redisson.listCacheEnabled",
+            "redisson.listMirrorEnabled",
+            "redisson.listMirrorMaxEntries",
+            "redisson.listMirrorSyncInterval",
             "redisson.listCacheTtl",
             "redisson.listCacheMaxEntries",
-            "redisson.dynamicPlansEnabled",
             "local.maxEntries",
-            "local.cleanupInterval",
-            "local.idleTtl",
-            "threadPool.name",
-            "threadPool.corePoolSize",
-            "threadPool.maxPoolSize",
-            "threadPool.queueCapacity",
-            "threadPool.keepAlive",
+            "riskAudit.enabled",
+            "riskAudit.hmacSecretId",
+            "riskAudit.defaultSuccessSampleRate",
+            "riskAudit.bizCode",
+            "riskAudit.appName",
+            "riskAudit.env",
+            "globalStaticDeny.keys",
+            "globalStaticDeny.cidrs",
             "rules",
             "rules.*.enabled",
+            "rules.*.mode",
+            "rules.*.emergencyBlockAll",
             "rules.*.key.contributors",
             "rules.*.denyList.enabled",
             "rules.*.denyList.dataVersion",
+            "rules.*.denyList.staticKeys",
+            "rules.*.denyList.staticCidrs",
             "rules.*.allowList.enabled",
             "rules.*.allowList.mode",
             "rules.*.allowList.dataVersion",
-            "rules.*.penaltyBox.enabled",
-            "rules.*.penaltyBox.threshold",
-            "rules.*.penaltyBox.violationTtl",
-            "rules.*.penaltyBox.penaltyTtl",
-            "rules.*.rateLimit.enabled",
-            "rules.*.rateLimit.algorithm",
-            "rules.*.rateLimit.capacity",
-            "rules.*.rateLimit.refillTokens",
-            "rules.*.rateLimit.refillPeriod",
-            "rules.*.rateLimit.requestedTokens",
-            "rules.*.timeLimit.enabled",
-            "rules.*.timeLimit.mode",
-            "rules.*.timeLimit.executor",
-            "rules.*.timeLimit.timeout",
-            "rules.*.timeLimit.cancelRunningTask",
-            "rules.*.rejection.mode",
-            "rules.*.rejection.fallbackMethod",
-            "rules.*.rejection.returnJson",
-            "rules.*.rejection.handleBusinessException",
+            "rules.*.allowList.staticKeys",
+            "rules.*.allowList.staticCidrs",
             "rules.*.failurePolicies.keyResolution",
             "rules.*.failurePolicies.denyListStore",
             "rules.*.failurePolicies.allowListStore",
-            "rules.*.failurePolicies.penaltyStore",
-            "rules.*.failurePolicies.rateLimitBackend",
             "rules.*.observability.finalEvents",
             "rules.*.observability.stageEvents",
             "rules.*.observability.metrics",
             "rules.*.observability.logging",
-            "rules.*.observability.endpoint");
+            "rules.*.observability.endpoint",
+            "rules.*.observability.riskAudit",
+            "rules.*.observability.riskSuccessSampleRate");
 
     private static final List<String> REMOVED_TYPES = List.of(
-            removed("annotation", "Do", "WhiteList"),
-            removed("annotation", "Do", "RateLimiter"),
-            removed("annotation", "Do", "Hystrix"),
-            removed("annotation", "Timeout", "CircuitBreaker"),
-            removed("agent", "Agent", "ProceedingJoinPoint"),
-            removed("execution", "AccessGuard", "ExecutionService"));
+            removed("api", "RateLimit", "Guard"),
+            removed("api", "TimeLimit", "Guard"),
+            removed("store", "LogicalQuota", "Backend"),
+            removed("store", "RateLimit", "Backend"),
+            removed("store", "Penalty", "Store"),
+            removed("execution", "Time", "Limiter"),
+            removed("execution", "Fallback", "Handler"));
 
     @Test
-    void exposesOnlyTheV2PropertyAndRuntimeSurface() throws Exception {
+    void exposesOnlyTheSlimV2PropertyAndRuntimeSurface() throws Exception {
         Map<String, String> getters = new LinkedHashMap<>();
         collectProperties(AccessGuardProperties.class, "", getters);
         collectProperties(AccessGuardProperties.Rule.class, "rules.*.", getters);
@@ -104,7 +93,7 @@ class AccessGuardConfigurationSurfaceTest {
         assertThat(unreadGetters(getters)).isEmpty();
         assertThat(REMOVED_TYPES).allSatisfy(type ->
                 assertThat(ClassUtils.isPresent(type, getClass().getClassLoader()))
-                        .as("legacy type %s", type)
+                        .as("removed type %s", type)
                         .isFalse());
     }
 
@@ -163,15 +152,15 @@ class AccessGuardConfigurationSurfaceTest {
         try {
             return Files.readAllBytes(path);
         } catch (IOException exception) {
-            throw new IllegalStateException("Cannot inspect " + path, exception);
+            throw new IllegalStateException(exception);
         }
     }
 
-    private static boolean contains(byte[] bytes, byte[] symbol) {
+    private static boolean contains(byte[] haystack, byte[] needle) {
         outer:
-        for (int offset = 0; offset <= bytes.length - symbol.length; offset++) {
-            for (int index = 0; index < symbol.length; index++) {
-                if (bytes[offset + index] != symbol[index]) {
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
                     continue outer;
                 }
             }

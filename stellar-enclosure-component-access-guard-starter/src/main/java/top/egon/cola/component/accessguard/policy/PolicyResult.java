@@ -21,9 +21,6 @@ public record PolicyResult(
             throw new IllegalArgumentException("PASS must be allowed and rejections must not be allowed");
         }
         bypassedPolicies = bypassedPolicies == null ? Set.of() : Set.copyOf(bypassedPolicies);
-        if (bypassedPolicies.contains(GuardPolicyType.DENY_LIST)) {
-            throw new IllegalArgumentException("deny-list cannot be bypassed");
-        }
         retryAfter = retryAfter == null ? Duration.ZERO : retryAfter;
         if (retryAfter.isNegative()) {
             throw new IllegalArgumentException("retryAfter must not be negative");

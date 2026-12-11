@@ -38,6 +38,7 @@ import top.egon.cola.component.rpc.provider.binding.RpcProviderMethodRegistry;
 import top.egon.cola.component.rpc.provider.lifecycle.RpcProviderAvailabilityRegistry;
 import top.egon.cola.component.rpc.provider.lifecycle.RpcProviderLifecycle;
 import top.egon.cola.component.rpc.provider.server.RpcProviderExceptionMapper;
+import top.egon.cola.component.rpc.provider.server.RpcAdmissionIdentityResolver;
 import top.egon.cola.component.rpc.provider.server.RpcProviderAdmissionComponent;
 import top.egon.cola.component.rpc.provider.server.RpcProviderServerFactory;
 import top.egon.cola.component.rpc.provider.server.RpcProviderServerInterceptor;
@@ -100,6 +101,14 @@ public class EgonRpcAutoConfig {
         return new DefaultRpcContractCatalog(methodRegistry);
     }
 
+    @Bean(name = "rpcProviderAdmissionComponent")
+    @ConditionalOnProperty(prefix = "egon.cola.component.rpc.provider.admission", name = "enabled", havingValue = "true")
+    public RpcProviderAdmissionComponent rpcProviderAdmissionComponent(
+            RpcAdmissionIdentityResolver identityResolver,
+            EgonRpcProperties properties) {
+        return new RpcProviderAdmissionComponent(identityResolver, properties.getProvider().getAdmission());
+    }
+
     @Bean(name = "rpcProviderLifecycle")
     @ConditionalOnProperty(prefix = "egon.cola.component.rpc.provider", name = "enabled", havingValue = "true")
     public RpcProviderLifecycle rpcProviderLifecycle(
@@ -107,15 +116,8 @@ public class EgonRpcAutoConfig {
             EgonRpcProperties properties,
             ObjectProvider<ServerInterceptor> serverInterceptors,
             ObjectProvider<RpcProviderExceptionMapper> exceptionMappers,
-            @Qualifier("rpcProviderAdmissionComponent") ObjectProvider<RpcProviderAdmissionComponent> admissions,
-            ApplicationContext applicationContext) {
+            @Qualifier("rpcProviderAdmissionComponent") ObjectProvider<RpcProviderAdmissionComponent> admissions) {
         boolean admissionEnabled = properties.getProvider().getAdmission().isEnabled();
-        if (admissionEnabled && (!ClassUtils.isPresent(
-                "top.egon.cola.component.accessguard.store.LogicalQuotaBackend", applicationContext.getClassLoader())
-                || !ClassUtils.isPresent("top.egon.cola.component.accessguard.store.RateLimitBackend",
-                applicationContext.getClassLoader()))) {
-            throw new IllegalStateException("RPC provider admission requires the Access Guard dependency");
-        }
         RpcProviderAdmissionComponent admission = admissions.getIfAvailable();
         if (admissionEnabled && admission == null) {
             throw new IllegalStateException("RPC provider admission requires its trusted admission component");
