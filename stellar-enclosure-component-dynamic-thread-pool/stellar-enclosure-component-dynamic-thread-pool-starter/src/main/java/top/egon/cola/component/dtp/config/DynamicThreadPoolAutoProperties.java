@@ -66,6 +66,39 @@ public class DynamicThreadPoolAutoProperties {
     @NotNull
     private ExceptionHandling exceptionHandling = new ExceptionHandling();
 
+    @Valid
+    @NotNull
+    private SpringDefaultExecutor springDefaultExecutor = new SpringDefaultExecutor();
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Accessors(chain = true)
+    @Builder
+    public static class SpringDefaultExecutor {
+        @Builder.Default
+        private boolean enabled = true;
+        @Min(1)
+        @Builder.Default
+        private int corePoolSize = 8;
+        @Min(1)
+        @Builder.Default
+        private int maxPoolSize = 32;
+        @Min(1)
+        @Builder.Default
+        private int queueCapacity = 500;
+        @Min(0)
+        @Builder.Default
+        private int keepAliveSeconds = 60;
+        @Builder.Default
+        private boolean allowCoreThreadTimeOut = false;
+        @Builder.Default
+        private String threadNamePrefix = "dtp-app-async-";
+        @Min(0)
+        @Builder.Default
+        private int awaitTerminationSeconds = 30;
+    }
+
     @Data
     @NoArgsConstructor
     @AllArgsConstructor
@@ -117,9 +150,15 @@ public class DynamicThreadPoolAutoProperties {
     @EqualsAndHashCode
     public static class Redis {
 
+        private boolean ssl = false;
+
+        private boolean cluster = false;
+
         private String host = "127.0.0.1";
 
         private int port = 6379;
+
+        private String username;
 
         @ToString.Exclude
         private String password;

@@ -63,11 +63,14 @@ public class DynamicThreadPoolAutoConfig {
     @ConditionalOnProperty(prefix = "egon.cola.component.dtp.registry", name = "type", havingValue = "redis", matchIfMissing = true)
     public RedissonClient redissonClient(DynamicThreadPoolAutoProperties properties) {
         DynamicThreadPoolAutoProperties.Redis redis = properties.getRegistry().getRedis();
-        Config config = DtpRedisCodecFactory.createSingleServerConfig(
+        Config config = DtpRedisCodecFactory.createConfig(
                 redis.getHost(),
                 redis.getPort(),
+                redis.getUsername(),
                 redis.getPassword(),
                 redis.getDatabase(),
+                redis.isSsl(),
+                redis.isCluster(),
                 redis.getPoolSize(),
                 redis.getMinIdleSize(),
                 redis.getIdleTimeout(),

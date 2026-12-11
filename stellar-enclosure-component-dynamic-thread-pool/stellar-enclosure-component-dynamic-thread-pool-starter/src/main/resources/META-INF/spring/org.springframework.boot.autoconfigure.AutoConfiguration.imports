@@ -1,2 +1,3 @@
 top.egon.cola.component.dtp.config.DynamicThreadPoolAutoConfig
+top.egon.cola.component.dtp.config.DtpSpringTaskExecutionAutoConfiguration
 top.egon.cola.component.dtp.config.DtpTaskContextAutoConfiguration
