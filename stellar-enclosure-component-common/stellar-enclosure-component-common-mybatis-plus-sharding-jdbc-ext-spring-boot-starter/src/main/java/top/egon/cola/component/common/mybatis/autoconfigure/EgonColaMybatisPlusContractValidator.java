@@ -41,6 +41,7 @@ import org.springframework.core.env.Profiles;
 import top.egon.cola.component.common.mybatis.exception.EgonColaMybatisPlusConfigurationException;
 import top.egon.cola.component.common.mybatis.extension.EgonColaExplicitTenantScopeMapper;
 import top.egon.cola.component.common.mybatis.handler.EgonColaMetaObjectHandler;
+import top.egon.cola.component.common.mybatis.interceptor.EgonColaDataScopeInnerInterceptor;
 import top.egon.cola.component.common.mybatis.interceptor.EgonColaLocalWriteGuardInnerInterceptor;
 import top.egon.cola.component.common.mybatis.interceptor.EgonColaModelValidationInterceptor;
 import top.egon.cola.component.common.mybatis.interceptor.EgonColaOriginalSqlGuardInterceptor;
@@ -251,14 +252,15 @@ public final class EgonColaMybatisPlusContractValidator implements SmartInitiali
         });
         properties.getLocalWriteGuard().getAllowedRootStatements().forEach((statement, column) -> {
             if (statement == null || !statement.matches("[a-zA-Z_$][a-zA-Z0-9_$]*(?:\\.[a-zA-Z_$][a-zA-Z0-9_$]*)+")
-                    || !identifier(column) || Set.of("tenant_id", "deleted_at", "version", "create_time", "update_time").contains(column)) {
+                    || !identifier(column)
+                    || Set.of("tenant_id", "org_id", "dept_id", "deleted_at", "version", "create_time", "update_time").contains(column)) {
                 throw failure("ROOT_STATEMENT_POLICY_INVALID");
             }
         });
         var lifecycle = properties.getLifecycle();
         lifecycle.getStatementPolicies().forEach((id, policy) -> {
-            Set<String> protectedColumns = Set.of("id", "tenant_id", "version", "deleted_at", "create_time",
-                    "create_user_id", "update_time", "update_user_id");
+            Set<String> protectedColumns = Set.of("id", "tenant_id", "org_id", "dept_id", "version", "deleted_at",
+                    "create_time", "create_user_id", "update_time", "update_user_id");
             if (id == null || !MAPPER_STATEMENT_ID.matcher(id).matches() || policy == null || policy.getScope() == null
                     || !identifier(policy.getTable()) || properties.getTenantId().ignores(policy.getTable())
                     || !identifier(policy.getKeyColumn()) || !identifier(policy.getBusinessKeyColumn())
@@ -333,6 +335,9 @@ public final class EgonColaMybatisPlusContractValidator implements SmartInitiali
             order.add(DynamicTableNameInnerInterceptor.class);
         }
         order.add(TenantLineInnerInterceptor.class);
+        if (properties.getDataScope().isEnabled()) {
+            order.add(EgonColaDataScopeInnerInterceptor.class);
+        }
         order.add(OptimisticLockerInnerInterceptor.class);
         order.add(EgonColaLocalWriteGuardInnerInterceptor.class);
         if (properties.getIllegalSql().isEnabled()) {
@@ -373,8 +378,8 @@ public final class EgonColaMybatisPlusContractValidator implements SmartInitiali
                     || model.isAnnotationPresent(KeySequence.class)) {
                 throw failure("MODEL_METADATA_INVALID");
             }
-            Set<String> names = Set.of("id", "tenantId", "createUserId", "createTime", "updateUserId", "updateTime", "deletedAt", "version");
-            Set<String> columns = Set.of("id", "tenant_id", "create_user_id", "create_time", "update_user_id", "update_time", "deleted_at", "version");
+            Set<String> names = Set.of("id", "tenantId", "orgId", "deptId", "createUserId", "createTime", "updateUserId", "updateTime", "deletedAt", "version");
+            Set<String> columns = Set.of("id", "tenant_id", "org_id", "dept_id", "create_user_id", "create_time", "update_user_id", "update_time", "deleted_at", "version");
             for (Class<?> current = model; current != EgonModel.class; current = current.getSuperclass()) {
                 for (Field field : current.getDeclaredFields()) {
                     TableField mapping = field.getAnnotation(TableField.class);
@@ -405,7 +410,7 @@ public final class EgonColaMybatisPlusContractValidator implements SmartInitiali
                 if (field.getField().getDeclaringClass() != EgonModel.class || field.getFieldFill() != expected) {
                     throw failure("MODEL_METADATA_INVALID");
                 }
-                if (Set.of("tenant_id", "create_user_id", "create_time", "deleted_at").contains(field.getColumn())
+                if (Set.of("tenant_id", "org_id", "dept_id", "create_user_id", "create_time", "deleted_at").contains(field.getColumn())
                         && field.getUpdateStrategy() != FieldStrategy.NEVER) {
                     throw failure("MODEL_METADATA_INVALID");
                 }

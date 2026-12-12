@@ -1,6 +1,8 @@
 CREATE TABLE runner_test (
     id bigint NOT NULL PRIMARY KEY,
     tenant_id bigint NOT NULL,
+    org_id bigint NOT NULL DEFAULT 0,
+    dept_id bigint NOT NULL DEFAULT 0,
     create_user_id varchar(64) NOT NULL,
     create_time timestamptz(6) NOT NULL,
     update_user_id varchar(64) NOT NULL,

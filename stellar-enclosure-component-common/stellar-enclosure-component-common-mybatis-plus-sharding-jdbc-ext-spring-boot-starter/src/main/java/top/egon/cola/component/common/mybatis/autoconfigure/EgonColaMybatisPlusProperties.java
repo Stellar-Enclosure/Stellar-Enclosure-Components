@@ -16,6 +16,7 @@ import lombok.experimental.Accessors;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 import top.egon.cola.component.common.mybatis.business.EgonColaTenantIdProvider;
+import top.egon.cola.component.common.mybatis.datascope.EgonColaDataScopeContext;
 import top.egon.cola.component.common.mybatis.ddl.EgonColaDdlTargetBO;
 
 import java.time.Duration;
@@ -48,6 +49,11 @@ public class EgonColaMybatisPlusProperties {
     @NotNull
     @Builder.Default
     private TenantId tenantId = new TenantId();
+
+    @Valid
+    @NotNull
+    @Builder.Default
+    private DataScope dataScope = new DataScope();
 
     @Valid
     @NotNull
@@ -208,6 +214,48 @@ public class EgonColaMybatisPlusProperties {
         private static String normalizedTable(String table) {
             String value = table.trim().replace("\"", "").replace("`", "");
             return value.substring(value.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT);
+        }
+
+        public void setIgnoredTables(Set<String> ignoredTables) {
+            this.ignoredTables = ignoredTables == null
+                    ? new LinkedHashSet<>() : new LinkedHashSet<>(ignoredTables);
+        }
+    }
+
+    @Data
+    public static class DataScope {
+
+        private static final Set<String> BUILTIN_TECHNICAL_PREFIXES = Set.of(
+                "ddl_history",
+                "egon_cola_operation_log",
+                "egon_cola_outbox_message",
+                "egon_cola_outbox_queue_lease",
+                "egon_cola_outbox_queue_member");
+
+        private boolean enabled = true;
+
+        @NotBlank
+        private String orgIdMdcKey = EgonColaDataScopeContext.DEFAULT_ORG_ID_MDC_KEY;
+
+        @NotBlank
+        private String deptIdMdcKey = EgonColaDataScopeContext.DEFAULT_DEPT_ID_MDC_KEY;
+
+        private boolean requireContext;
+
+        private Set<String> ignoredTables = new LinkedHashSet<>();
+
+        public boolean ignores(String table) {
+            if (table == null || table.isBlank()) {
+                return false;
+            }
+            String expected = TenantId.normalizedTable(table);
+            for (String prefix : BUILTIN_TECHNICAL_PREFIXES) {
+                if (expected.equals(prefix) || expected.startsWith(prefix + "_")) {
+                    return true;
+                }
+            }
+            return ignoredTables.stream().filter(java.util.Objects::nonNull)
+                    .map(TenantId::normalizedTable).anyMatch(expected::equals);
         }
 
         public void setIgnoredTables(Set<String> ignoredTables) {

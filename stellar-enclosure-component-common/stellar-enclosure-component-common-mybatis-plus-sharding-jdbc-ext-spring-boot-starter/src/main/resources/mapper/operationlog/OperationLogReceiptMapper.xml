@@ -3,9 +3,9 @@
 <mapper namespace="top.egon.cola.component.common.mybatis.operationlog.OperationLogReceiptDAO">
     <insert id="insertIfAbsent">
         INSERT INTO egon_cola_operation_log_receipt
-            (id, tenant_id, occurred_at, payload_sha256, create_user_id,
+            (id, tenant_id, org_id, dept_id, occurred_at, payload_sha256, create_user_id,
              create_time, update_user_id, update_time, version, deleted_at)
-        VALUES (#{et.id}, #{et.tenantId}, #{et.occurredAt}, #{et.payloadSha256}, #{et.createUserId},
+        VALUES (#{et.id}, #{et.tenantId}, #{et.orgId}, #{et.deptId}, #{et.occurredAt}, #{et.payloadSha256}, #{et.createUserId},
                 #{et.createTime}, #{et.updateUserId}, #{et.updateTime}, #{et.version}, #{et.deletedAt})
         ON CONFLICT (tenant_id, id) DO NOTHING
     </insert>

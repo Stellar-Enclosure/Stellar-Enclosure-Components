@@ -636,7 +636,7 @@ public final class EgonColaTenantIdGuardInnerInterceptor implements InnerInterce
         String table = logicalTable(insert.getTable().getName());
         EgonColaRoutingProfileBO profile = profiles.get(table);
         List<String> columns = insert.getColumns().stream().map(column -> identifier(column.getColumnName())).toList();
-        Set<String> required = Set.of("id", "tenant_id", "create_user_id", "create_time", "update_user_id", "update_time", "deleted_at", "version");
+        Set<String> required = Set.of("id", "tenant_id", "org_id", "dept_id", "create_user_id", "create_time", "update_user_id", "update_time", "deleted_at", "version");
         if (!new HashSet<>(columns).containsAll(required) || new HashSet<>(columns).size() != columns.size()) {
             throw new IllegalStateException("INSERT_TECHNICAL_COLUMNS_REQUIRED");
         }
@@ -668,7 +668,11 @@ public final class EgonColaTenantIdGuardInnerInterceptor implements InnerInterce
             if (!tenant.equals(values.get("tenant_id"))) {
                 throw new IllegalStateException("TENANT_CONTEXT_MISMATCH");
             }
-            if (!(values.get("id") instanceof Long id) || id <= 0 || !Objects.equals(0L, values.get("version")) || values.get("deleted_at") != null) {
+            if (!(values.get("id") instanceof Long id) || id <= 0
+                    || !(values.get("org_id") instanceof Long)
+                    || !(values.get("dept_id") instanceof Long)
+                    || !Objects.equals(0L, values.get("version"))
+                    || values.get("deleted_at") != null) {
                 throw new IllegalStateException("INSERT_MODEL_STATE_INVALID");
             }
             if (!user.equals(values.get("create_user_id")) || !user.equals(values.get("update_user_id")) || !(values.get("create_time") instanceof Instant) || !(values.get("update_time") instanceof Instant)) {
@@ -725,7 +729,7 @@ public final class EgonColaTenantIdGuardInnerInterceptor implements InnerInterce
         if (assigned(update, "tenant_id") != null) {
             throw new IllegalStateException("TENANT_COLUMN_MUTATION_FORBIDDEN");
         }
-        for (String field : List.of("id", "create_user_id", "create_time")) {
+        for (String field : List.of("id", "org_id", "dept_id", "create_user_id", "create_time")) {
             if (assigned(update, field) != null) {
                 throw new IllegalStateException("TECHNICAL_COLUMN_MUTATION_FORBIDDEN");
             }

@@ -108,8 +108,8 @@ public final class EgonColaModelValidationUtils {
     }
 
     private static void validateMetadataOwnership(Class<?> type) {
-        Set<String> fields = Set.of("id", "tenantId", "createUserId", "createTime", "updateUserId", "updateTime", "deletedAt", "version");
-        Set<String> columns = Set.of("id", "tenant_id", "create_user_id", "create_time", "update_user_id", "update_time", "deleted_at", "version");
+        Set<String> fields = Set.of("id", "tenantId", "orgId", "deptId", "createUserId", "createTime", "updateUserId", "updateTime", "deletedAt", "version");
+        Set<String> columns = Set.of("id", "tenant_id", "org_id", "dept_id", "create_user_id", "create_time", "update_user_id", "update_time", "deleted_at", "version");
         for (Class<?> current = type; current != null && current != EgonModel.class; current = current.getSuperclass()) {
             for (Field field : current.getDeclaredFields()) {
                 TableField annotation = field.getAnnotation(TableField.class);

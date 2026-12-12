@@ -17,7 +17,7 @@ public interface OutboxMessageConverter extends BaseForwardConverter<OutboxMessa
 
     @Override
     @BeanMapping(ignoreUnmappedSourceProperties = {
-            "tenantId", "createUserId", "createTime", "updateUserId", "updateTime", "deletedAt", "version"
+            "tenantId", "orgId", "deptId", "createUserId", "createTime", "updateUserId", "updateTime", "deletedAt", "version"
     })
     @Mapping(target = "headers", source = "headersJson", qualifiedByName = "parseHeaders")
     OutboxRecord toTarget(OutboxMessagePO source);
@@ -62,6 +62,8 @@ public interface OutboxMessageConverter extends BaseForwardConverter<OutboxMessa
     @Mapping(target = "updatedAt", source = "record.updatedAt")
     @Mapping(target = "completedAt", source = "record.completedAt")
     @Mapping(target = "tenantId", ignore = true)
+    @Mapping(target = "orgId", ignore = true)
+    @Mapping(target = "deptId", ignore = true)
     @Mapping(target = "createUserId", ignore = true)
     @Mapping(target = "createTime", ignore = true)
     @Mapping(target = "updateUserId", ignore = true)

@@ -60,6 +60,8 @@ public class [=domainImplType] implements [=domainServiceType] {
         [=poType] po = converter.toSource(value);
         po.setId(current.getId());
         po.setTenantId(current.getTenantId());
+        po.setOrgId(current.getOrgId());
+        po.setDeptId(current.getDeptId());
         po.setCreateUserId(current.getCreateUserId());
         po.setCreateTime(current.getCreateTime());
         po.setVersion(value.getVersion());

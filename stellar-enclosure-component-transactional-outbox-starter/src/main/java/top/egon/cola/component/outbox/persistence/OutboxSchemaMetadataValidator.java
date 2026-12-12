@@ -73,6 +73,8 @@ public class OutboxSchemaMetadataValidator extends BaseValidator {
             Map.entry("updated_at", column(TIMESTAMPTZ, 0, 6, false)),
             Map.entry("completed_at", column(TIMESTAMPTZ, 0, 6, true)),
             Map.entry("tenant_id", column(BIGINT, 0, 0, false)),
+            Map.entry("org_id", column(BIGINT, 0, 0, false)),
+            Map.entry("dept_id", column(BIGINT, 0, 0, false)),
             Map.entry("create_user_id", column(VARCHAR, 128, 0, false)),
             Map.entry("create_time", column(TIMESTAMPTZ, 0, 6, false)),
             Map.entry("update_user_id", column(VARCHAR, 128, 0, false)),
@@ -218,7 +220,7 @@ public class OutboxSchemaMetadataValidator extends BaseValidator {
         String pk = "pk_outbox_queue_" + type;
         String uk = "uk_outbox_queue_" + type + "_slot_" + keySuffix;
         Map<String, ColumnSpecBO> columns = new HashMap<>();
-        for (String field : List.of("id", "shard_slot", "tenant_id", "create_user_id", "create_time",
+        for (String field : List.of("id", "shard_slot", "tenant_id", "org_id", "dept_id", "create_user_id", "create_time",
                 "update_user_id", "update_time", "deleted_at", "version")) {
             columns.put(field, MESSAGE_COLUMNS.get(field));
         }

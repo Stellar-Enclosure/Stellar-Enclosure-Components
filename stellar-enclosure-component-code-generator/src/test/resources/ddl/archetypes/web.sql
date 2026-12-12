@@ -4,6 +4,8 @@ BEGIN
     IF current_setting('egon_migration.role') = 'MASTER_DATA' THEN
         CREATE TABLE users (
             tenant_id BIGINT NOT NULL,
+            org_id BIGINT NOT NULL DEFAULT 0,
+            dept_id BIGINT NOT NULL DEFAULT 0,
             create_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
             create_time TIMESTAMP(6) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
             update_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
@@ -20,6 +22,8 @@ BEGIN
 
         CREATE TABLE roles (
             tenant_id BIGINT NOT NULL,
+            org_id BIGINT NOT NULL DEFAULT 0,
+            dept_id BIGINT NOT NULL DEFAULT 0,
             create_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
             create_time TIMESTAMP(6) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
             update_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
@@ -36,6 +40,8 @@ BEGIN
 
         CREATE TABLE permissions (
             tenant_id BIGINT NOT NULL,
+            org_id BIGINT NOT NULL DEFAULT 0,
+            dept_id BIGINT NOT NULL DEFAULT 0,
             create_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
             create_time TIMESTAMP(6) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
             update_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
@@ -53,6 +59,8 @@ BEGIN
 
         CREATE TABLE user_roles (
             tenant_id BIGINT NOT NULL,
+            org_id BIGINT NOT NULL DEFAULT 0,
+            dept_id BIGINT NOT NULL DEFAULT 0,
             create_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
             create_time TIMESTAMP(6) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
             update_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
@@ -72,6 +80,8 @@ BEGIN
 
         CREATE TABLE role_permissions (
             tenant_id BIGINT NOT NULL,
+            org_id BIGINT NOT NULL DEFAULT 0,
+            dept_id BIGINT NOT NULL DEFAULT 0,
             create_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
             create_time TIMESTAMP(6) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
             update_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
@@ -91,6 +101,8 @@ BEGIN
 
         CREATE TABLE grades (
             tenant_id BIGINT NOT NULL,
+            org_id BIGINT NOT NULL DEFAULT 0,
+            dept_id BIGINT NOT NULL DEFAULT 0,
             create_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
             create_time TIMESTAMP(6) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
             update_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
@@ -110,6 +122,8 @@ INSERT INTO permissions(id,code,name,type,status,tenant_id) VALUES (2001,'CLASS_
     ELSIF current_setting('egon_migration.role') = 'SHARD' THEN
         CREATE TABLE school_classes_0 (
             tenant_id BIGINT NOT NULL,
+            org_id BIGINT NOT NULL DEFAULT 0,
+            dept_id BIGINT NOT NULL DEFAULT 0,
             create_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
             create_time TIMESTAMP(6) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
             update_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
@@ -139,6 +153,8 @@ INSERT INTO permissions(id,code,name,type,status,tenant_id) VALUES (2001,'CLASS_
 
         CREATE TABLE school_classes_1 (
             tenant_id BIGINT NOT NULL,
+            org_id BIGINT NOT NULL DEFAULT 0,
+            dept_id BIGINT NOT NULL DEFAULT 0,
             create_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
             create_time TIMESTAMP(6) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
             update_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
@@ -168,6 +184,8 @@ INSERT INTO permissions(id,code,name,type,status,tenant_id) VALUES (2001,'CLASS_
 
         CREATE TABLE school_class_users_0 (
             tenant_id BIGINT NOT NULL,
+            org_id BIGINT NOT NULL DEFAULT 0,
+            dept_id BIGINT NOT NULL DEFAULT 0,
             create_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
             create_time TIMESTAMP(6) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
             update_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
@@ -197,6 +215,8 @@ INSERT INTO permissions(id,code,name,type,status,tenant_id) VALUES (2001,'CLASS_
 
         CREATE TABLE school_class_users_1 (
             tenant_id BIGINT NOT NULL,
+            org_id BIGINT NOT NULL DEFAULT 0,
+            dept_id BIGINT NOT NULL DEFAULT 0,
             create_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',
             create_time TIMESTAMP(6) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
             update_user_id VARCHAR(128) NOT NULL DEFAULT 'migration',

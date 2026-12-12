@@ -101,7 +101,7 @@ class OutboxManagedDdlReadwriteTest {
                 assertThat(target.routeFingerprint()).isEqualTo(topology.fingerprint());
                 assertThat(target.compatibleRouteFingerprints()).containsExactly("a".repeat(64));
                 assertThat(target.manifest().scripts()).extracting(script -> script.version())
-                        .containsExactly("20260924_001", "20261027_001", "20261122_001");
+                        .containsExactly("20260924_001", "20261027_001", "20261122_001", "20261212_001");
             });
 
             when(primaryA.rows().next()).thenReturn(true, false);

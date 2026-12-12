@@ -284,6 +284,8 @@ class StaticTenantModelContractTest {
         TestBusinessModel model = new TestBusinessModel().businessValues("title", null);
         model.setId(1L);
         model.setTenantId(tenantId);
+        model.setOrgId(0L);
+        model.setDeptId(0L);
         model.setVersion(0L);
         model.setCreateUserId("creator");
         model.setCreateTime(now);

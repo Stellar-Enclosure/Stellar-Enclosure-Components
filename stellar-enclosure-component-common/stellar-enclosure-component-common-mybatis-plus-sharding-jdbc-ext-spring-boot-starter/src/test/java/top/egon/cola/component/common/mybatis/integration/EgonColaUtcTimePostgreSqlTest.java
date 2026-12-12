@@ -63,6 +63,7 @@ class EgonColaUtcTimePostgreSqlTest {
             jdbc.execute("""
                     CREATE TABLE time_types (
                         id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL,
+                        org_id BIGINT NOT NULL DEFAULT 0, dept_id BIGINT NOT NULL DEFAULT 0,
                         create_user_id VARCHAR(128) NOT NULL, update_user_id VARCHAR(128) NOT NULL,
                         create_time TIMESTAMPTZ(6) NOT NULL, update_time TIMESTAMPTZ(6) NOT NULL,
                         deleted_at TIMESTAMP(6) WITHOUT TIME ZONE, version BIGINT NOT NULL,

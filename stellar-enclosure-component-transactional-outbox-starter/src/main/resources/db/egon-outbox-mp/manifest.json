@@ -15,6 +15,11 @@
       "version": "20261122_001",
       "path": "db/egon-outbox-mp/V20261122_001__add_outbox_queue_coordination.sql",
       "sha256": "8ec593f61c04aa115c007c3389424e5fba8cb4131020f7e70589d46578812883"
+    },
+    {
+      "version": "20261212_001",
+      "path": "db/egon-outbox-mp/V20261212_001__add_outbox_org_dept_scope.sql",
+      "sha256": "115771a9938c3bcb0870f268a81e9f6cc1acf3c7ac5f14f231c96b2bcd84d4b5"
     }
   ]
 }

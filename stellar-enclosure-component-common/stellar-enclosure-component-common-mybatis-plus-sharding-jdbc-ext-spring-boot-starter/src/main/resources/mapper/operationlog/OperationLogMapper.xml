@@ -10,11 +10,11 @@
 
     <insert id="append">
         INSERT INTO egon_cola_operation_log (
-            id, tenant_id, operation_id, schema_version, source_service, module_code, action_code, resource_type, resource_id, biz_code, namespace_code, env,
+            id, tenant_id, org_id, dept_id, operation_id, schema_version, source_service, module_code, action_code, resource_type, resource_id, biz_code, namespace_code, env,
             app_code, actor_type, actor_id, actor_name, trigger_type, phase, outcome, reason_code, http_method, request_url, route_pattern, handler_method, trace_id, request_id,
             occurred_at, duration_ms, details, create_user_id, create_time, update_user_id, update_time, version, deleted_at
         ) VALUES (
-            #{et.id}, #{et.tenantId}, #{et.operationId}, #{et.schemaVersion}, #{et.sourceService}, #{et.moduleCode}, #{et.actionCode}, #{et.resourceType}, #{et.resourceId}, #{et.bizCode}, #{et.namespaceCode}, #{et.env}, #{et.appCode}, #{et.actorType}, #{et.actorId}, #{et.actorName}, #{et.triggerType}, #{et.phase}, #{et.outcome}, #{et.reasonCode}, #{et.httpMethod}, #{et.requestUrl}, #{et.routePattern}, #{et.handlerMethod}, #{et.traceId}, #{et.requestId}, #{et.occurredAt}, #{et.durationMs}, #{et.details,jdbcType=OTHER,typeHandler=top.egon.cola.component.common.mybatis.operationlog.OperationLogPO$JsonbTypeHandler}, #{et.createUserId}, #{et.createTime}, #{et.updateUserId}, #{et.updateTime}, #{et.version}, #{et.deletedAt}
+            #{et.id}, #{et.tenantId}, #{et.orgId}, #{et.deptId}, #{et.operationId}, #{et.schemaVersion}, #{et.sourceService}, #{et.moduleCode}, #{et.actionCode}, #{et.resourceType}, #{et.resourceId}, #{et.bizCode}, #{et.namespaceCode}, #{et.env}, #{et.appCode}, #{et.actorType}, #{et.actorId}, #{et.actorName}, #{et.triggerType}, #{et.phase}, #{et.outcome}, #{et.reasonCode}, #{et.httpMethod}, #{et.requestUrl}, #{et.routePattern}, #{et.handlerMethod}, #{et.traceId}, #{et.requestId}, #{et.occurredAt}, #{et.durationMs}, #{et.details,jdbcType=OTHER,typeHandler=top.egon.cola.component.common.mybatis.operationlog.OperationLogPO$JsonbTypeHandler}, #{et.createUserId}, #{et.createTime}, #{et.updateUserId}, #{et.updateTime}, #{et.version}, #{et.deletedAt}
         )
     </insert>
 
@@ -43,7 +43,7 @@
     </select>
 
     <select id="findDetail" resultMap="detail">
-        SELECT id, tenant_id, operation_id, schema_version, source_service, module_code, action_code, resource_type, resource_id, biz_code, namespace_code, env,
+        SELECT id, tenant_id, org_id, dept_id, operation_id, schema_version, source_service, module_code, action_code, resource_type, resource_id, biz_code, namespace_code, env,
             app_code, actor_type, actor_id, actor_name, trigger_type, phase, outcome, reason_code, http_method, request_url, route_pattern, handler_method, trace_id, request_id,
             occurred_at, duration_ms, details, create_user_id, create_time, update_user_id, update_time, version, deleted_at
         FROM egon_cola_operation_log

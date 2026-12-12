@@ -131,7 +131,7 @@ public class EgonColaTableInfoSchemaMaintainer {
     }
 
     private static String nullable(TableFieldInfo field) {
-        return "tenant_id".equals(field.getColumn()) ? " NOT NULL" : "";
+        return Set.of("tenant_id", "org_id", "dept_id").contains(field.getColumn()) ? " NOT NULL" : "";
     }
 
     private static TableInfo tableInfo(Class<?> model) {

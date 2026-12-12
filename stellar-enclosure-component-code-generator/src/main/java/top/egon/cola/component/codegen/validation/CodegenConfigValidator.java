@@ -56,7 +56,8 @@ public class CodegenConfigValidator {
             "domain-model", "domain-query", "manage", "manage-impl", "controller");
 
     private static final Set<String> SERVER_FIELDS = Set.of(
-            "tenant_id", "tenantId", "created_at", "createdAt", "created_by", "createdBy",
+            "tenant_id", "tenantId", "org_id", "orgId", "dept_id", "deptId",
+            "created_at", "createdAt", "created_by", "createdBy",
             "updated_at", "updatedAt", "updated_by", "updatedBy", "deleted_at", "deletedAt");
 
     @Qualifier("validationUtils")

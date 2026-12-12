@@ -42,6 +42,14 @@ public abstract class EgonModel<M extends EgonModel<M>> {
     @NotNull(groups = EgonColaModelValidationGroups.Persisted.class)
     private Long tenantId;
 
+    @TableField(value = "org_id", fill = FieldFill.INSERT, updateStrategy = FieldStrategy.NEVER)
+    @NotNull(groups = EgonColaModelValidationGroups.Persisted.class)
+    private Long orgId;
+
+    @TableField(value = "dept_id", fill = FieldFill.INSERT, updateStrategy = FieldStrategy.NEVER)
+    @NotNull(groups = EgonColaModelValidationGroups.Persisted.class)
+    private Long deptId;
+
     @TableField(value = "create_user_id", fill = FieldFill.INSERT, updateStrategy = FieldStrategy.NEVER)
     @NotNull(groups = EgonColaModelValidationGroups.Persisted.class)
     private String createUserId;

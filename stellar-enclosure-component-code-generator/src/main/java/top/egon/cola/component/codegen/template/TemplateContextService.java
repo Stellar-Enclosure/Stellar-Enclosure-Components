@@ -20,7 +20,7 @@ import java.util.Set;
 public class TemplateContextService {
 
     private static final Set<String> SERVER_FIELDS = Set.of(
-            "tenant_id", "created_at", "created_by", "updated_at", "updated_by", "deleted_at",
+            "tenant_id", "org_id", "dept_id", "created_at", "created_by", "updated_at", "updated_by", "deleted_at",
             "create_time", "create_user_id", "update_time", "update_user_id");
 
     public Map<String, Object> context(

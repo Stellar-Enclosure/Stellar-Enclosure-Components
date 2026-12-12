@@ -11,6 +11,8 @@ public interface OperationLogConverter extends BaseForwardConverter<OperationLog
 
     @Override
     @Mapping(source = "eventId", target = "id")
+    @Mapping(target = "orgId", ignore = true)
+    @Mapping(target = "deptId", ignore = true)
     @Mapping(target = "createUserId", ignore = true)
     @Mapping(target = "createTime", ignore = true)
     @Mapping(target = "updateUserId", ignore = true)

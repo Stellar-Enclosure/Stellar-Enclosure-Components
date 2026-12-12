@@ -362,6 +362,8 @@ class EgonColaTechnicalTenantModelValidationTest {
     private static void fillPersisted(EgonModel<?> model, long tenant) {
         model.setId(11L);
         model.setTenantId(tenant);
+        model.setOrgId(0L);
+        model.setDeptId(0L);
         model.setCreateUserId("technical-writer");
         model.setCreateTime(Instant.parse("2026-11-18T00:00:00Z"));
         model.setUpdateUserId("technical-writer");

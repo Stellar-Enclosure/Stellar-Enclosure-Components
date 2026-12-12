@@ -8,7 +8,10 @@ import org.apache.ibatis.reflection.MetaObject;
 import org.springframework.beans.factory.annotation.Qualifier;
 import top.egon.cola.component.common.mybatis.business.EgonColaTenantIdProvider;
 import top.egon.cola.component.common.mybatis.business.EgonColaUserIdProvider;
+import top.egon.cola.component.common.mybatis.datascope.EgonColaDataScopeContext;
 import top.egon.cola.component.common.mybatis.model.EgonModel;
+import top.egon.cola.component.common.mybatis.operationlog.OperationLogPO;
+import top.egon.cola.component.common.mybatis.operationlog.OperationLogReceiptPO;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -30,13 +33,30 @@ public class EgonColaMetaObjectHandler implements MetaObjectHandler {
 
     @Override
     public final void insertFill(MetaObject metaObject) {
-        if (!(metaObject.getOriginalObject() instanceof EgonModel<?>)) {
+        Object original = metaObject.getOriginalObject();
+        if (!(original instanceof EgonModel<?>)) {
             return;
         }
         Long tenantId = requireTenantId();
         String userId = requireUserId();
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        Long orgId;
+        Long deptId;
+        if (tenantId == 0L) {
+            orgId = 0L;
+            deptId = 0L;
+        } else {
+            Object presetOrg = metaObject.getValue("orgId");
+            Object presetDept = metaObject.getValue("deptId");
+            orgId = presetOrg instanceof Long value ? value : EgonColaDataScopeContext.currentOrgIdOrDefault();
+            deptId = presetDept instanceof Long value ? value : EgonColaDataScopeContext.currentDeptIdOrDefault();
+            if (!(original instanceof OperationLogPO) && !(original instanceof OperationLogReceiptPO)) {
+                EgonColaDataScopeContext.assertWriteAllowed(orgId, deptId, userId);
+            }
+        }
         metaObject.setValue("tenantId", tenantId);
+        metaObject.setValue("orgId", orgId);
+        metaObject.setValue("deptId", deptId);
         metaObject.setValue("createUserId", userId);
         metaObject.setValue("createTime", now);
         metaObject.setValue("updateUserId", userId);
@@ -68,6 +88,7 @@ public class EgonColaMetaObjectHandler implements MetaObjectHandler {
 
     private static Object[] technicalFields(MetaObject metaObject) {
         return new Object[]{metaObject.getValue("id"), metaObject.getValue("tenantId"),
+                metaObject.getValue("orgId"), metaObject.getValue("deptId"),
                 metaObject.getValue("createUserId"), metaObject.getValue("createTime"), metaObject.getValue("updateUserId"),
                 metaObject.getValue("updateTime"), metaObject.getValue("deletedAt"), metaObject.getValue("version")};
     }

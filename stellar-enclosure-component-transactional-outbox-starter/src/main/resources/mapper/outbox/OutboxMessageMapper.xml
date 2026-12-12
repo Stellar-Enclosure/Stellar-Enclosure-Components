@@ -7,6 +7,8 @@
         <id column="id" property="id" javaType="java.lang.Long" jdbcType="BIGINT"/>
         <result column="shard_slot" property="shardSlot" javaType="java.lang.Integer" jdbcType="INTEGER"/>
         <result column="tenant_id" property="tenantId" javaType="java.lang.Long" jdbcType="BIGINT"/>
+        <result column="org_id" property="orgId" javaType="java.lang.Long" jdbcType="BIGINT"/>
+        <result column="dept_id" property="deptId" javaType="java.lang.Long" jdbcType="BIGINT"/>
         <result column="create_user_id" property="createUserId" javaType="java.lang.String" jdbcType="VARCHAR"/>
         <result column="create_time" property="createTime" javaType="java.time.Instant" jdbcType="TIMESTAMP_WITH_TIMEZONE"/>
         <result column="update_user_id" property="updateUserId" javaType="java.lang.String" jdbcType="VARCHAR"/>
@@ -38,7 +40,7 @@
     </resultMap>
 
     <sql id="outboxMessageColumns">
-        id, shard_slot, tenant_id, create_user_id, create_time, update_user_id, update_time, deleted_at, version,
+        id, shard_slot, tenant_id, org_id, dept_id, create_user_id, create_time, update_user_id, update_time, deleted_at, version,
         message_id, idempotency_key, message_fingerprint, channel, destination, payload, content_type,
         schema_version, headers_json, trace_id, status, attempt_count, max_attempts, next_attempt_at,
         locked_by, locked_until, last_error_code, last_error_message, created_at, updated_at, completed_at
@@ -54,7 +56,7 @@
             payload, content_type, schema_version, headers_json, trace_id, status,
             attempt_count, max_attempts, next_attempt_at, locked_by, locked_until,
             last_error_code, last_error_message, created_at, updated_at, completed_at,
-            tenant_id, create_user_id, create_time, update_user_id, update_time, deleted_at, version
+            tenant_id, org_id, dept_id, create_user_id, create_time, update_user_id, update_time, deleted_at, version
         ) VALUES (
             #{et.id}, #{et.shardSlot}, #{et.messageId}, #{et.idempotencyKey,jdbcType=VARCHAR}, #{et.messageFingerprint},
             #{et.channel}, #{et.destination}, #{et.payload,jdbcType=LONGVARCHAR}, #{et.contentType},
@@ -63,7 +65,7 @@
             #{et.attemptCount}, #{et.maxAttempts}, #{et.nextAttemptAt}, #{et.lockedBy,jdbcType=VARCHAR},
             #{et.lockedUntil,jdbcType=TIMESTAMP_WITH_TIMEZONE}, #{et.lastErrorCode,jdbcType=VARCHAR},
             #{et.lastErrorMessage,jdbcType=LONGVARCHAR}, clock_timestamp(), clock_timestamp(),
-            #{et.completedAt,jdbcType=TIMESTAMP_WITH_TIMEZONE}, #{et.tenantId}, #{et.createUserId},
+            #{et.completedAt,jdbcType=TIMESTAMP_WITH_TIMEZONE}, #{et.tenantId}, #{et.orgId}, #{et.deptId}, #{et.createUserId},
             #{et.createTime}, #{et.updateUserId}, #{et.updateTime}, #{et.deletedAt,jdbcType=TIMESTAMP}, #{et.version}
         )
         ON CONFLICT DO NOTHING
@@ -75,7 +77,7 @@
             payload, content_type, schema_version, headers_json, trace_id, status,
             attempt_count, max_attempts, next_attempt_at, locked_by, locked_until,
             last_error_code, last_error_message, created_at, updated_at, completed_at,
-            tenant_id, create_user_id, create_time, update_user_id, update_time, deleted_at, version
+            tenant_id, org_id, dept_id, create_user_id, create_time, update_user_id, update_time, deleted_at, version
         ) VALUES (
             #{et.id}, #{et.shardSlot}, #{et.messageId}, #{et.idempotencyKey,jdbcType=VARCHAR}, #{et.messageFingerprint},
             #{et.channel}, #{et.destination}, #{et.payload,jdbcType=LONGVARCHAR}, #{et.contentType},
@@ -84,7 +86,7 @@
             #{et.attemptCount}, #{et.maxAttempts}, #{et.nextAttemptAt}, #{et.lockedBy,jdbcType=VARCHAR},
             #{et.lockedUntil,jdbcType=TIMESTAMP_WITH_TIMEZONE}, #{et.lastErrorCode,jdbcType=VARCHAR},
             #{et.lastErrorMessage,jdbcType=LONGVARCHAR}, #{et.createdAt}, #{et.updatedAt},
-            #{et.completedAt,jdbcType=TIMESTAMP_WITH_TIMEZONE}, #{et.tenantId}, #{et.createUserId},
+            #{et.completedAt,jdbcType=TIMESTAMP_WITH_TIMEZONE}, #{et.tenantId}, #{et.orgId}, #{et.deptId}, #{et.createUserId},
             #{et.createTime}, #{et.updateUserId}, #{et.updateTime}, #{et.deletedAt,jdbcType=TIMESTAMP}, #{et.version}
         )
         ON CONFLICT DO NOTHING

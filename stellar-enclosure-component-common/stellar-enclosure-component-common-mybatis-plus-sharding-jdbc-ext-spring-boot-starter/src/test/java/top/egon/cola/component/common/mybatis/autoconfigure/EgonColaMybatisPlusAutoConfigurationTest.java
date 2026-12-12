@@ -25,6 +25,7 @@ import top.egon.cola.component.common.mybatis.business.EgonColaTenantIdProvider;
 import top.egon.cola.component.common.mybatis.business.EgonColaUserIdProvider;
 import top.egon.cola.component.common.mybatis.handler.EgonColaMetaObjectHandler;
 import top.egon.cola.component.common.mybatis.exception.EgonColaMybatisPlusConfigurationException;
+import top.egon.cola.component.common.mybatis.interceptor.EgonColaDataScopeInnerInterceptor;
 import top.egon.cola.component.common.mybatis.interceptor.EgonColaModelValidationInterceptor;
 import top.egon.cola.component.common.mybatis.interceptor.EgonColaTenantIdGuardInnerInterceptor;
 import top.egon.cola.component.common.mybatis.interceptor.EgonColaLocalWriteGuardInnerInterceptor;
@@ -84,6 +85,7 @@ class EgonColaMybatisPlusAutoConfigurationTest {
                     .containsExactly(EgonColaTenantIdGuardInnerInterceptor.class,
                             BlockAttackInnerInterceptor.class,
                             TenantLineInnerInterceptor.class,
+                            EgonColaDataScopeInnerInterceptor.class,
                             OptimisticLockerInnerInterceptor.class,
                             EgonColaLocalWriteGuardInnerInterceptor.class,
                             PaginationInnerInterceptor.class);

@@ -215,7 +215,7 @@ class CodegenCommandTest {
 
         String po = Files.readString(infrastructure.resolve("po/OrdersPO.java"));
         assertTrue(po.contains("extends EgonModel<OrdersPO>"));
-        for (String inherited : new String[]{"id", "tenantId", "createUserId", "createTime",
+        for (String inherited : new String[]{"id", "tenantId", "orgId", "deptId", "createUserId", "createTime",
                 "updateUserId", "updateTime", "deletedAt", "version"}) {
             assertFalse(po.matches("(?s).*private\\s+\\w+\\s+" + inherited + "\\s*;.*"), inherited);
         }

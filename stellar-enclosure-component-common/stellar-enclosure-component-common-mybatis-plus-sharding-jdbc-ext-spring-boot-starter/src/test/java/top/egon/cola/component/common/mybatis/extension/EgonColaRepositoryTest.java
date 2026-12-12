@@ -214,6 +214,8 @@ class EgonColaRepositoryTest {
         TestBusinessModel model = new TestBusinessModel().businessValues("valid", null);
         model.setId(id);
         model.setTenantId(41L);
+        model.setOrgId(0L);
+        model.setDeptId(0L);
         model.setVersion(0L);
         model.setCreateUserId("user");
         model.setUpdateUserId("user");

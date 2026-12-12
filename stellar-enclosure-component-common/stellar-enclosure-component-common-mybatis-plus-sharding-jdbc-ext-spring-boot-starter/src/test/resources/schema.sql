@@ -1,6 +1,8 @@
 CREATE TABLE test_business_record (
     id BIGINT PRIMARY KEY,
     tenant_id BIGINT NOT NULL,
+    org_id BIGINT NOT NULL DEFAULT 0,
+    dept_id BIGINT NOT NULL DEFAULT 0,
     create_user_id VARCHAR(128) NOT NULL,
     create_time TIMESTAMP NOT NULL,
     update_user_id VARCHAR(128) NOT NULL,

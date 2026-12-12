@@ -7,6 +7,8 @@
         <result column="[=field.column]" property="[=field.javaName]"/>
 [/#list]
         <result column="tenant_id" property="tenantId"/>
+        <result column="org_id" property="orgId"/>
+        <result column="dept_id" property="deptId"/>
         <result column="create_user_id" property="createUserId"/>
         <result column="create_time" property="createTime"/>
         <result column="update_user_id" property="updateUserId"/>

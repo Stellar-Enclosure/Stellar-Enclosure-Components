@@ -2,6 +2,8 @@
 CREATE TABLE egon_cola_operation_log_t0_b0 (
     id bigint NOT NULL CHECK (id > 0),
     tenant_id bigint NOT NULL CHECK (tenant_id > 0),
+    org_id bigint NOT NULL DEFAULT 0,
+    dept_id bigint NOT NULL DEFAULT 0,
     operation_id varchar(64) NOT NULL,
     schema_version smallint NOT NULL CHECK (schema_version = 1),
     source_service varchar(128) NOT NULL,
@@ -46,6 +48,8 @@ CREATE INDEX ix_operation_log_page_t0_b0
 CREATE TABLE egon_cola_operation_log_receipt_t0_b0 (
     id bigint NOT NULL CHECK (id > 0),
     tenant_id bigint NOT NULL CHECK (tenant_id > 0),
+    org_id bigint NOT NULL DEFAULT 0,
+    dept_id bigint NOT NULL DEFAULT 0,
     occurred_at timestamptz(6) NOT NULL,
     payload_sha256 char(64) NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
     create_user_id varchar(512) NOT NULL,
@@ -63,6 +67,8 @@ CREATE INDEX ix_operation_log_receipt_gc_t0_b0
 CREATE TABLE egon_cola_operation_log_t0_b1 (
     id bigint NOT NULL CHECK (id > 0),
     tenant_id bigint NOT NULL CHECK (tenant_id > 0),
+    org_id bigint NOT NULL DEFAULT 0,
+    dept_id bigint NOT NULL DEFAULT 0,
     operation_id varchar(64) NOT NULL,
     schema_version smallint NOT NULL CHECK (schema_version = 1),
     source_service varchar(128) NOT NULL,
@@ -107,6 +113,8 @@ CREATE INDEX ix_operation_log_page_t0_b1
 CREATE TABLE egon_cola_operation_log_receipt_t0_b1 (
     id bigint NOT NULL CHECK (id > 0),
     tenant_id bigint NOT NULL CHECK (tenant_id > 0),
+    org_id bigint NOT NULL DEFAULT 0,
+    dept_id bigint NOT NULL DEFAULT 0,
     occurred_at timestamptz(6) NOT NULL,
     payload_sha256 char(64) NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
     create_user_id varchar(512) NOT NULL,

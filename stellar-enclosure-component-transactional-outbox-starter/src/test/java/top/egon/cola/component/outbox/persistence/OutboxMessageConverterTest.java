@@ -200,6 +200,8 @@ class OutboxMessageConverterTest {
         return OutboxMessagePO.builder()
                 .id(101L)
                 .tenantId(0L)
+                .orgId(0L)
+                .deptId(0L)
                 .createUserId("system:outbox")
                 .createTime(Instant.parse("2026-09-24T14:00:02.123456Z"))
                 .updateUserId("system:outbox")

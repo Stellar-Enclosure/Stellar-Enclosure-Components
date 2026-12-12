@@ -37,9 +37,11 @@ import top.egon.cola.component.common.mybatis.business.EgonColaTenantIdProvider;
 import top.egon.cola.component.common.mybatis.business.EgonColaTenantIdTenantLineHandler;
 import top.egon.cola.component.common.mybatis.business.EgonColaUserIdProvider;
 import top.egon.cola.component.common.mybatis.cache.EgonColaRepositoryKeyGenerator;
+import top.egon.cola.component.common.mybatis.datascope.EgonColaDataScopeContext;
 import top.egon.cola.component.common.mybatis.ddl.EgonColaPostgreDdlRunner;
 import top.egon.cola.component.common.mybatis.exception.EgonColaMybatisPlusConfigurationException;
 import top.egon.cola.component.common.mybatis.handler.EgonColaMetaObjectHandler;
+import top.egon.cola.component.common.mybatis.interceptor.EgonColaDataScopeInnerInterceptor;
 import top.egon.cola.component.common.mybatis.interceptor.EgonColaLocalWriteGuardInnerInterceptor;
 import top.egon.cola.component.common.mybatis.interceptor.EgonColaModelValidationInterceptor;
 import top.egon.cola.component.common.mybatis.interceptor.EgonColaOriginalSqlGuardInterceptor;
@@ -74,6 +76,9 @@ public class EgonColaMybatisPlusAutoConfiguration implements AutoCloseable {
     public EgonColaMybatisPlusAutoConfiguration(EgonColaMybatisPlusProperties properties,
                                                 ObjectProvider<Validator> validatorProvider) {
         EgonColaTenantIdProvider.initialize(properties.getTenantId().getMdcKey());
+        EgonColaDataScopeContext.initialize(
+                properties.getDataScope().getOrgIdMdcKey(),
+                properties.getDataScope().getDeptIdMdcKey());
         Validator validator = validatorProvider.getIfAvailable();
         if (validator == null) {
             throw new EgonColaMybatisPlusConfigurationException("VALIDATOR_BEAN_MISSING");
@@ -151,6 +156,15 @@ public class EgonColaMybatisPlusAutoConfiguration implements AutoCloseable {
             EgonColaMybatisPlusProperties properties) {
         TenantLineHandler handler = new EgonColaTenantIdTenantLineHandler(properties);
         return new TenantLineInnerInterceptor(handler);
+    }
+
+    @Bean("egonColaDataScopeInnerInterceptor")
+    @Order(350)
+    @ConditionalOnProperty(prefix = EgonColaMybatisPlusProperties.PREFIX + ".data-scope",
+            name = "enabled", havingValue = "true", matchIfMissing = true)
+    public EgonColaDataScopeInnerInterceptor egonColaDataScopeInnerInterceptor(
+            EgonColaMybatisPlusProperties properties) {
+        return new EgonColaDataScopeInnerInterceptor(properties);
     }
 
     @Bean("egonColaOptimisticLockerInnerInterceptor")

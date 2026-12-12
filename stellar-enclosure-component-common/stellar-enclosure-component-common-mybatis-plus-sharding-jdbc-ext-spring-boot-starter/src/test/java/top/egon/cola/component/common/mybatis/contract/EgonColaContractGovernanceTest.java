@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import top.egon.cola.component.common.core.enums.EgonEnum;
 import top.egon.cola.component.common.core.enums.ResultCode;
 import top.egon.cola.component.common.core.exception.CommonException;
+import top.egon.cola.component.common.mybatis.datascope.EgonColaDataScopeTypeEnum;
 import top.egon.cola.component.common.mybatis.ddl.EgonColaDdlResult;
 import top.egon.cola.component.common.mybatis.ddl.EgonColaDdlTargetBO;
 import top.egon.cola.component.common.mybatis.exception.EgonColaMybatisPlusConfigurationException;
@@ -67,7 +68,8 @@ class EgonColaContractGovernanceTest {
             BatchOperation.TYPE,
             OperationLogPhaseEnum.class,
             OperationLogOutcomeEnum.class,
-            OperationLogWriteModeEnum.class);
+            OperationLogWriteModeEnum.class,
+            EgonColaDataScopeTypeEnum.class);
 
     private static final Map<Class<?>, List<String>> DECLARATION_ORDER = ordered(
             entry(EgonColaDdlResult.StatusEnum.class, "APPLIED", "SKIPPED"),
@@ -86,7 +88,9 @@ class EgonColaContractGovernanceTest {
             entry(OperationLogPhaseEnum.class, "COMMAND", "EXECUTION"),
             entry(OperationLogOutcomeEnum.class, "ACCEPTED", "SUCCEEDED", "FAILED", "PARTIAL_SUCCESS",
                     "UNKNOWN", "REJECTED", "ROLLED_BACK"),
-            entry(OperationLogWriteModeEnum.class, "SOURCE_LOCAL", "OUTBOX"));
+            entry(OperationLogWriteModeEnum.class, "SOURCE_LOCAL", "OUTBOX"),
+            entry(EgonColaDataScopeTypeEnum.class, "ALL", "ORG_AND_SUB", "ORG", "DEPT_AND_SUB", "DEPT",
+                    "REGION", "CUSTOM", "SELF", "DENY"));
 
     private static final Pattern PACKAGE = Pattern.compile("^package\\s+([\\w.]+)\\s*;");
 

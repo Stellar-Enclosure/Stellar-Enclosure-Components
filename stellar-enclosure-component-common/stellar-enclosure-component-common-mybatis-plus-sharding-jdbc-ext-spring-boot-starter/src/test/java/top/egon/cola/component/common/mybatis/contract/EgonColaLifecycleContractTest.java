@@ -387,20 +387,20 @@ class EgonColaLifecycleContractTest {
                 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
                 <mapper namespace="%s">
                   <select id="selectHistoryIdBatch" resultType="top.egon.cola.component.common.mybatis.support.TestBusinessModel">
-                    SELECT id, tenant_id, create_user_id, create_time, update_user_id, update_time,
+                    SELECT id, tenant_id, org_id, dept_id, create_user_id, create_time, update_user_id, update_time,
                            deleted_at, version, title, payload FROM test_business_record
                     WHERE tenant_id=#{tenantId} AND id IN
                     <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
                     ORDER BY id ASC LIMIT 100
                   </select>
                   <select id="selectIncludingDeletedById" resultType="%s">
-                    SELECT id, tenant_id, create_user_id, create_time, update_user_id, update_time,
+                    SELECT id, tenant_id, org_id, dept_id, create_user_id, create_time, update_user_id, update_time,
                            deleted_at, version, title, payload
                     FROM test_business_record
                     WHERE id=#{id} AND tenant_id=#{tenantId} AND deleted_at IS NOT NULL
                   </select>
                   <select id="selectIncludingDeletedByIdLookalike" resultType="%s">
-                    SELECT id, tenant_id, create_user_id, create_time, update_user_id, update_time,
+                    SELECT id, tenant_id, org_id, dept_id, create_user_id, create_time, update_user_id, update_time,
                            deleted_at, version, title, payload
                     FROM test_business_record
                     WHERE id=#{id} AND tenant_id=#{tenantId} AND deleted_at IS NOT NULL

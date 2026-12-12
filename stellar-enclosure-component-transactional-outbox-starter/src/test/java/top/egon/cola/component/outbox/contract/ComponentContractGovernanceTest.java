@@ -392,7 +392,7 @@ class ComponentContractGovernanceTest {
 
         assertThat(root.path("family").asText()).isEqualTo("component-outbox");
         assertThat(root.path("scripts").isArray()).isTrue();
-        assertThat(root.path("scripts").size()).isEqualTo(3);
+        assertThat(root.path("scripts").size()).isEqualTo(4);
         JsonNode script = root.path("scripts").get(0);
         assertThat(script.path("version").asText()).isEqualTo("20260924_001");
         assertThat(script.path("path").asText()).isEqualTo(
@@ -414,6 +414,13 @@ class ComponentContractGovernanceTest {
         assertThat(coordinationScript.path("sha256").asText()).matches("[0-9a-f]{64}")
                 .isEqualTo(sha256(Files.readAllBytes(Path.of("src/main/resources")
                         .resolve(coordinationScript.path("path").asText()))));
+        JsonNode orgDeptScopeScript = root.path("scripts").get(3);
+        assertThat(orgDeptScopeScript.path("version").asText()).isEqualTo("20261212_001");
+        assertThat(orgDeptScopeScript.path("path").asText())
+                .isEqualTo("db/egon-outbox-mp/V20261212_001__add_outbox_org_dept_scope.sql");
+        assertThat(orgDeptScopeScript.path("sha256").asText()).matches("[0-9a-f]{64}")
+                .isEqualTo(sha256(Files.readAllBytes(Path.of("src/main/resources")
+                        .resolve(orgDeptScopeScript.path("path").asText()))));
         assertThat(sha256(Files.readAllBytes(legacySql))).isEqualTo(LEGACY_OUTBOX_SQL_SHA256);
 
         String store = read(MAIN_SOURCES.resolve(

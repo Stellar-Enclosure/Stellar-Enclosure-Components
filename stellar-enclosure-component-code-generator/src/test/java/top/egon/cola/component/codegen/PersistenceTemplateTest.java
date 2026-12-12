@@ -76,7 +76,7 @@ class PersistenceTemplateTest {
             assertTrue(rendered.get("po").contains("@SuperBuilder"));
             assertTrue(rendered.get("po").contains("extends EgonModel<OrdersPO>"));
             assertTrue(rendered.get("dao").contains("@Validated"));
-            for (String inherited : List.of("id", "tenantId", "createUserId", "createTime",
+            for (String inherited : List.of("id", "tenantId", "orgId", "deptId", "createUserId", "createTime",
                     "updateUserId", "updateTime", "deletedAt", "version")) {
                 assertFalse(rendered.get("po").matches("(?s).*private\\s+\\w+\\s+" + inherited + "\\s*;.*"), inherited);
             }

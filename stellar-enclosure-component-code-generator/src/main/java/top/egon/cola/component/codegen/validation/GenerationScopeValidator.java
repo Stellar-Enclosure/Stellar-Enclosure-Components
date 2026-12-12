@@ -35,10 +35,10 @@ public class GenerationScopeValidator {
     public static final String UNSUPPORTED_ARTIFACT = "UNSUPPORTED_ARTIFACT";
 
     private static final Set<String> BASE_COLUMNS = Set.of(
-            "id", "tenant_id", "create_user_id", "create_time", "update_user_id", "update_time", "deleted_at", "version");
+            "id", "tenant_id", "org_id", "dept_id", "create_user_id", "create_time", "update_user_id", "update_time", "deleted_at", "version");
 
     private static final List<String> XML_COLUMNS = List.of(
-            "id", "tenant_id", "create_user_id", "create_time", "update_user_id", "update_time", "deleted_at", "version");
+            "id", "tenant_id", "org_id", "dept_id", "create_user_id", "create_time", "update_user_id", "update_time", "deleted_at", "version");
 
     private static final String PROPERTIES_BEAN =
             "egon.cola.component.mybatis-plus-top.egon.cola.component.common.mybatis.autoconfigure.EgonColaMybatisPlusProperties";
@@ -292,7 +292,7 @@ public class GenerationScopeValidator {
         }
         model.put("pagePermissions", List.copyOf(pagePermissions));
         model.put("ignoredPoFields", List.of(
-                "tenantId", "createUserId", "createTime", "updateUserId", "updateTime", "deletedAt"));
+                "tenantId", "orgId", "deptId", "createUserId", "createTime", "updateUserId", "updateTime", "deletedAt"));
         return Map.copyOf(model);
     }
 
@@ -636,6 +636,8 @@ public class GenerationScopeValidator {
                     "CRUD requires one non-null BIGINT id primary key"));
         }
         requireBase(diagnostics, table, "tenant_id", "bigint", false);
+        requireBase(diagnostics, table, "org_id", "bigint", false);
+        requireBase(diagnostics, table, "dept_id", "bigint", false);
         requireBase(diagnostics, table, "create_user_id", "varchar", false);
         requireBase(diagnostics, table, "create_time", "timestamp", false);
         requireBase(diagnostics, table, "update_user_id", "varchar", false);
