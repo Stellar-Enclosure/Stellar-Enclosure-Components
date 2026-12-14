@@ -2,6 +2,8 @@ package top.egon.cola.component.common.mybatis.sharding;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
@@ -161,16 +163,26 @@ public class EgonColaShardingProperties {
             List<String> tableColumns,
             String rootKeyName,
             @Pattern(regexp = "[a-z_][a-z0-9_]{0,62}") String schema,
-            List<@NotBlank @Pattern(regexp = "[a-zA-Z_][a-zA-Z0-9_-]*") String> shardGroups) {
+            List<@NotBlank @Pattern(regexp = "[a-zA-Z_][a-zA-Z0-9_-]*") String> shardGroups,
+            @Min(1) @Max(1024) Integer tablesPerGroup,
+            @Min(1) @Max(1024) Integer tenantSlotCount,
+            @Min(1) @Max(1024) Integer secondaryBucketCount,
+            @Min(1) @Max(1024) Integer maxReadFanoutTables) {
 
         public TableProperties(String type, String dataSource, String shardingColumn,
                                List<String> tableColumns, String rootKeyName) {
-            this(type, dataSource, shardingColumn, tableColumns, rootKeyName, "public", null);
+            this(type, dataSource, shardingColumn, tableColumns, rootKeyName, "public", null, null, null, null, null);
         }
 
         public TableProperties(String type, String dataSource, String shardingColumn,
                                List<String> tableColumns, String rootKeyName, String schema) {
-            this(type, dataSource, shardingColumn, tableColumns, rootKeyName, schema, null);
+            this(type, dataSource, shardingColumn, tableColumns, rootKeyName, schema, null, null, null, null, null);
+        }
+
+        public TableProperties(String type, String dataSource, String shardingColumn,
+                               List<String> tableColumns, String rootKeyName, String schema,
+                               List<String> shardGroups) {
+            this(type, dataSource, shardingColumn, tableColumns, rootKeyName, schema, shardGroups, null, null, null, null);
         }
 
         @ConstructorBinding

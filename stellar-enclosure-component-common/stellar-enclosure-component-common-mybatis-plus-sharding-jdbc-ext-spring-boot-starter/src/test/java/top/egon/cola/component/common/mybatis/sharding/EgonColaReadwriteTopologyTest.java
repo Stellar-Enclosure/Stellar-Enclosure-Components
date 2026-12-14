@@ -170,6 +170,57 @@ class EgonColaReadwriteTopologyTest {
         assertThatThrownBy(() -> loader.load(properties)).hasMessageContaining("SHARDING_GROUP_INVALID");
     }
 
+    @Test
+    void standardTenantSupportsConfigurableTablesPerGroupAndDualKeyOutboxRouting() {
+        var orders = new TableProperties("STANDARD_TENANT_ID", null, "tenant_id", null, null,
+                "public", List.of("shard_0", "shard_1"), 4, null, null, null);
+        var outbox = new TableProperties("STANDARD_TENANT_ID", null, "tenant_id",
+                List.of("tenant_id", "shard_slot"), null, "egon_outbox", List.of("shard_0", "shard_1"), 4, null, null, null);
+        var twoLevel = new TableProperties("COMPLEX_TENANT_THEN_BUSINESS", null, "tenant_id",
+                List.of("tenant_id", "order_id"), "order_id", "public", List.of("shard_0", "shard_1"), null, 4, 8, 8);
+        var properties = properties(Map.of("orders", orders, "egon_cola_outbox_message", outbox, "order_items", twoLevel));
+        var topology = validator.validate(properties, loader.load(properties));
+        assertThat(topology.profiles().get("order_items").actualNodes()).hasSize(32);
+
+        var yaml = YamlEngine.unmarshal(new String(topology.yaml(), StandardCharsets.UTF_8), YamlJDBCConfiguration.class);
+        var sharding = yaml.getRules().stream().filter(YamlShardingRuleConfiguration.class::isInstance)
+                .map(YamlShardingRuleConfiguration.class::cast).findFirst().orElseThrow();
+
+        var dbAlg = new EgonColaStandardTenantIdShardingAlgorithm();
+        dbAlg.init(sharding.getShardingAlgorithms().get("orders_database").getProps());
+        var tblAlg = new EgonColaStandardTenantIdShardingAlgorithm();
+        tblAlg.init(sharding.getShardingAlgorithms().get("orders_table").getProps());
+        var resolver = new EgonColaShardingWriteTargetResolver(topology.profiles(), route, validation, topology.fingerprint());
+
+        for (long tenant = 1; tenant <= 16; tenant++) {
+            String chosenDb = dbAlg.doSharding(List.of("shard_0", "shard_1"),
+                    new PreciseShardingValue<>("orders", "tenant_id", null, tenant));
+            List<String> availableTables = "shard_0".equals(chosenDb)
+                    ? List.of("orders_t0", "orders_t1", "orders_t2", "orders_t3")
+                    : List.of("orders_t4", "orders_t5", "orders_t6", "orders_t7");
+            String chosenTable = tblAlg.doSharding(availableTables,
+                    new PreciseShardingValue<>("orders", "tenant_id", null, tenant));
+            var guarded = resolver.resolve(new EgonColaRouteQuery("orders", tenant, List.of(),
+                    EgonColaRouteQuery.OperationEnum.COMMAND, false)).targets().getFirst();
+            assertThat(chosenDb).isEqualTo(guarded.group());
+            assertThat(chosenTable).isEqualTo(guarded.table()).isEqualTo("orders_t" + (tenant % 8));
+        }
+
+        var outboxDbAlg = new top.egon.cola.component.common.mybatis.sharding.algorithm.EgonColaTenantOrSlotComplexShardingAlgorithm();
+        outboxDbAlg.init(sharding.getShardingAlgorithms().get("egon_cola_outbox_message_database").getProps());
+        var outboxTblAlg = new top.egon.cola.component.common.mybatis.sharding.algorithm.EgonColaTenantOrSlotComplexShardingAlgorithm();
+        outboxTblAlg.init(sharding.getShardingAlgorithms().get("egon_cola_outbox_message_table").getProps());
+        var byTenantDb = outboxDbAlg.doSharding(List.of("shard_0", "shard_1"),
+                new org.apache.shardingsphere.sharding.api.sharding.complex.ComplexKeysShardingValue<>(
+                        "egon_cola_outbox_message", Map.of("tenant_id", List.of(13L)), Map.of()));
+        assertThat(byTenantDb).containsExactly("shard_1");
+        var bySlotTbl = outboxTblAlg.doSharding(
+                List.of("egon_cola_outbox_message_t4", "egon_cola_outbox_message_t5", "egon_cola_outbox_message_t6", "egon_cola_outbox_message_t7"),
+                new org.apache.shardingsphere.sharding.api.sharding.complex.ComplexKeysShardingValue<>(
+                        "egon_cola_outbox_message", Map.of("shard_slot", List.of(5)), Map.of()));
+        assertThat(bySlotTbl).containsExactly("egon_cola_outbox_message_t5");
+    }
+
     private static EgonColaShardingProperties properties(Map<String, TableProperties> tables) {
         return EgonColaShardingProperties.builder().mode(ModeEnum.SHARDING_READWRITE).configStyle(ConfigStyleEnum.STRATEGY)
                 .dataSources(List.of(source("shard_0_primary", "shard_0", DataSourceRoleEnum.PRIMARY),

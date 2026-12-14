@@ -75,6 +75,7 @@ public class OutboxManagedDdlInitializer {
 
     private volatile ReadinessBO readiness;
     private volatile boolean multiGroupMode;
+    private volatile boolean tenantShardedMode;
 
     public OutboxManagedDdlInitializer(EgonColaPostgreDdlRunner ddlRunner,
                                       EgonColaShardingTopologyValidator topologyValidator,
@@ -120,16 +121,42 @@ public class OutboxManagedDdlInitializer {
         }
 
         TopologyBO topology = topologyValidator.validate(shardingProperties, yaml);
+        EgonColaRoutingProfileBO messageProfile = topology.profiles().get(REQUIRED_TABLES.getFirst());
+        tenantShardedMode = messageProfile != null
+                && messageProfile.kind() == EgonColaRoutingProfileBO.TableKindEnum.TENANT_LEGACY;
         Map<Integer, String> slots = validateTransactionAndNodes(topology, primaries);
+        Map<String, DataSource> primarySources = new TreeMap<>();
+        primaries.forEach((group, primary) -> primarySources.put(group, physicalSources.get(primary.name())));
+        if (tenantShardedMode) {
+            List<EgonColaPhysicalTargetBO> messageNodes = messageProfile.actualNodes().get(new PartitionKeyBO(0, 0));
+            if (storageProperties.isAutoInitializeDdl()) {
+                initializeTenantShardedTables(primarySources, topology, messageNodes);
+            }
+            if (shardingProperties.getMode() == ModeEnum.SHARDING_READWRITE) {
+                EgonColaManagedDdlInitializer.awaitReplicaReplay(shardingProperties.getDataSources(), primaries,
+                        physicalSources, topologyReadyTimeout);
+            }
+            readiness = new ReadinessBO(Map.copyOf(primarySources), topology.fingerprint(), List.copyOf(messageNodes));
+            return;
+        }
         EgonColaDdlManifestBO manifest = loadManifest();
         if (storageProperties.isAutoInitializeDdl()) {
-            List<EgonColaDdlTargetBO> targets = primaries.values().stream()
+            Set<String> targetGroups = new java.util.LinkedHashSet<>(slots.values());
+            List<EgonColaDdlTargetBO> targets = primaries.entrySet().stream()
+                    .filter(entry -> targetGroups.contains(entry.getKey()))
+                    .map(entry -> entry.getValue())
                     .map(primary -> new EgonColaDdlTargetBO(primary.name(), OUTBOX_SCHEMA, RoleEnum.MASTER_DATA,
                             new SchemaScopedDataSource(physicalSources.get(primary.name()), OUTBOX_SCHEMA), manifest,
                             topology.fingerprint(), Set.copyOf(storageProperties.getPreviousRouteFingerprints())))
                     .toList();
+            Map<String, PhysicalDataSourceProperties> targetPrimaries = new TreeMap<>();
+            primaries.forEach((k, v) -> {
+                if (targetGroups.contains(k)) {
+                    targetPrimaries.put(k, v);
+                }
+            });
             List<EgonColaDdlResult> results = ddlRunner.run(targets);
-            validateRunnerResults(results, manifest, primaries);
+            validateRunnerResults(results, manifest, targetPrimaries);
             log.info("outbox managed DDL ready: schema={} scripts={} routeFingerprint={}",
                     OUTBOX_SCHEMA, results.size(), topology.fingerprint());
         } else {
@@ -140,12 +167,12 @@ public class OutboxManagedDdlInitializer {
             EgonColaManagedDdlInitializer.awaitReplicaReplay(shardingProperties.getDataSources(), primaries,
                     physicalSources, topologyReadyTimeout);
         }
-        Map<String, DataSource> primarySources = new TreeMap<>();
-        primaries.forEach((group, primary) -> primarySources.put(group, physicalSources.get(primary.name())));
-        if (primarySources.size() > 1) {
-            validateShardContents(primarySources, slots);
+        if (slots.size() > 1) {
+            Map<String, DataSource> outboxPrimaries = new TreeMap<>();
+            slots.values().forEach(group -> outboxPrimaries.put(group, primarySources.get(group)));
+            validateShardContents(outboxPrimaries, slots);
         }
-        readiness = new ReadinessBO(Map.copyOf(primarySources), topology.fingerprint());
+        readiness = new ReadinessBO(Map.copyOf(primarySources), topology.fingerprint(), List.of());
     }
 
     public boolean isReadyFor(@NotNull DataSource primaryDataSource, @NotBlank String routeFingerprint) {
@@ -159,7 +186,19 @@ public class OutboxManagedDdlInitializer {
     }
 
     public boolean isMultiGroupMode() {
-        return multiGroupMode;
+        return multiGroupMode && !tenantShardedMode;
+    }
+
+    public boolean isTenantShardedMode() {
+        return tenantShardedMode;
+    }
+
+    public List<EgonColaPhysicalTargetBO> tenantShardedNodes(@NotBlank String routeFingerprint) {
+        ReadinessBO current = readiness;
+        if (current == null || routeFingerprint == null || !current.routeFingerprint().equals(routeFingerprint)) {
+            throw new IllegalStateException("OUTBOX_DDL_READINESS_MISSING");
+        }
+        return current.tenantShardedNodes();
     }
 
     /** Returns the retained physical PRIMARY only for read-only metadata checks after bootstrap readiness. */
@@ -212,13 +251,33 @@ public class OutboxManagedDdlInitializer {
             throw new IllegalStateException("OUTBOX_SINGLE_NODE_REQUIRED: " + REQUIRED_TABLES.getFirst());
         }
         Map<Integer, String> slots;
-        if (message.kind() == EgonColaRoutingProfileBO.TableKindEnum.SINGLE && primaries.size() == 1) {
-            PhysicalDataSourceProperties only = primaries.values().iterator().next();
-            String group = shardingProperties.getMode() == ModeEnum.SHARDING ? only.name() : only.logicalName();
-            slots = Map.of(0, group);
+        if (message.kind() == EgonColaRoutingProfileBO.TableKindEnum.SINGLE) {
+            List<EgonColaPhysicalTargetBO> singleNodes = message.actualNodes().get(new PartitionKeyBO(0, 0));
+            if (singleNodes == null || singleNodes.size() != 1 || !primaries.containsKey(singleNodes.getFirst().group())) {
+                throw new IllegalStateException("OUTBOX_SHARD_TOPOLOGY_REQUIRED");
+            }
+            slots = Map.of(0, singleNodes.getFirst().group());
         } else if (message.kind() == EgonColaRoutingProfileBO.TableKindEnum.TECHNICAL_GROUP
                 && Set.copyOf(message.tenantSlotMap().values()).equals(primaries.keySet())) {
             slots = message.tenantSlotMap();
+        } else if (message.kind() == EgonColaRoutingProfileBO.TableKindEnum.TENANT_LEGACY) {
+            List<EgonColaPhysicalTargetBO> nodes = message.actualNodes().get(new PartitionKeyBO(0, 0));
+            if (nodes == null || nodes.isEmpty()) {
+                throw new IllegalStateException("OUTBOX_SHARD_TOPOLOGY_REQUIRED");
+            }
+            Map<Integer, String> bySlot = new TreeMap<>();
+            for (int index = 0; index < nodes.size(); index++) {
+                EgonColaPhysicalTargetBO node = nodes.get(index);
+                if (!primaries.containsKey(node.group()) || !OUTBOX_SCHEMA.equals(node.schema())) {
+                    throw new IllegalStateException("OUTBOX_SHARD_TOPOLOGY_MISMATCH");
+                }
+                bySlot.put(index, node.group());
+            }
+            if (topology.profiles().containsKey(OutboxShardRouting.QUEUE_MEMBER_TABLE)
+                    || topology.profiles().containsKey(OutboxShardRouting.QUEUE_LEASE_TABLE)) {
+                OutboxShardRouting.requireQueueProfiles(topology.profiles());
+            }
+            return Map.copyOf(bySlot);
         } else {
             throw new IllegalStateException("OUTBOX_SHARD_TOPOLOGY_REQUIRED");
         }
@@ -317,7 +376,95 @@ public class OutboxManagedDdlInitializer {
         }
     }
 
-    private record ReadinessBO(Map<String, DataSource> primaryDataSources, String routeFingerprint) {
+    private void initializeTenantShardedTables(Map<String, DataSource> primarySources,
+                                               TopologyBO topology,
+                                               List<EgonColaPhysicalTargetBO> messageNodes) {
+        for (EgonColaPhysicalTargetBO node : messageNodes) {
+            DataSource ds = primarySources.get(node.group());
+            String table = node.table();
+            String ddl = "CREATE SCHEMA IF NOT EXISTS egon_outbox; "
+                    + "CREATE TABLE IF NOT EXISTS egon_outbox." + table + " ("
+                    + "id bigint NOT NULL, shard_slot integer NOT NULL DEFAULT 0, "
+                    + "message_id varchar(64) NOT NULL, idempotency_key varchar(256), "
+                    + "message_fingerprint char(64) NOT NULL, channel varchar(64) NOT NULL, "
+                    + "destination varchar(256) NOT NULL, payload text NOT NULL, "
+                    + "content_type varchar(128) NOT NULL, schema_version varchar(32), "
+                    + "headers_json text NOT NULL DEFAULT '{}', trace_id varchar(128), "
+                    + "status varchar(32) NOT NULL, attempt_count integer NOT NULL DEFAULT 0, "
+                    + "max_attempts integer NOT NULL, next_attempt_at timestamptz(6) NOT NULL, "
+                    + "locked_by varchar(128), locked_until timestamptz(6), "
+                    + "last_error_code varchar(64), last_error_message text, "
+                    + "created_at timestamptz(6) NOT NULL, updated_at timestamptz(6) NOT NULL, "
+                    + "completed_at timestamptz(6), tenant_id bigint NOT NULL, "
+                    + "org_id bigint NOT NULL DEFAULT 0, dept_id bigint NOT NULL DEFAULT 0, "
+                    + "create_user_id varchar(128) NOT NULL, create_time timestamptz(6) NOT NULL, "
+                    + "update_user_id varchar(128) NOT NULL, update_time timestamptz(6) NOT NULL, "
+                    + "deleted_at timestamp(6) without time zone, version bigint NOT NULL DEFAULT 0, "
+                    + "CONSTRAINT pk_" + table + " PRIMARY KEY (id), "
+                    + "CONSTRAINT ck_" + table + "_status CHECK (status IN ('PENDING', 'PROCESSING', 'RETRY_WAIT', 'SUCCEEDED', 'DEAD')), "
+                    + "CONSTRAINT ck_" + table + "_attempt CHECK (attempt_count >= 0), "
+                    + "CONSTRAINT ck_" + table + "_max_attempts CHECK (max_attempts >= 1), "
+                    + "CONSTRAINT ck_" + table + "_tenant CHECK (tenant_id >= 0), "
+                    + "CONSTRAINT ck_" + table + "_deleted CHECK (deleted_at IS NULL), "
+                    + "CONSTRAINT ck_" + table + "_version CHECK (version >= 0), "
+                    + "CONSTRAINT ck_" + table + "_slot CHECK (shard_slot >= 0)); "
+                    + "CREATE UNIQUE INDEX IF NOT EXISTS uk_" + table + "_msg_id ON egon_outbox." + table + " (message_id); "
+                    + "CREATE UNIQUE INDEX IF NOT EXISTS uk_" + table + "_idem_key ON egon_outbox." + table + " (idempotency_key) WHERE idempotency_key IS NOT NULL; "
+                    + "CREATE INDEX IF NOT EXISTS idx_" + table + "_claim ON egon_outbox." + table + " (next_attempt_at, id) WHERE status IN ('PENDING', 'RETRY_WAIT'); "
+                    + "CREATE INDEX IF NOT EXISTS idx_" + table + "_reclaim ON egon_outbox." + table + " (locked_until, id) WHERE status = 'PROCESSING'; "
+                    + "CREATE INDEX IF NOT EXISTS idx_" + table + "_cleanup ON egon_outbox." + table + " (completed_at, id) WHERE status = 'SUCCEEDED';";
+            executeRawDdl(ds, ddl);
+        }
+        for (String coordTable : List.of(OutboxShardRouting.QUEUE_MEMBER_TABLE, OutboxShardRouting.QUEUE_LEASE_TABLE)) {
+            EgonColaRoutingProfileBO coordProfile = topology.profiles().get(coordTable);
+            if (coordProfile != null && coordProfile.kind() == EgonColaRoutingProfileBO.TableKindEnum.SINGLE) {
+                EgonColaPhysicalTargetBO node = coordProfile.actualNodes().get(new PartitionKeyBO(0, 0)).getFirst();
+                DataSource ds = primarySources.get(node.group());
+                if (OutboxShardRouting.QUEUE_MEMBER_TABLE.equals(coordTable)) {
+                    executeRawDdl(ds, "CREATE SCHEMA IF NOT EXISTS egon_outbox; "
+                            + "CREATE TABLE IF NOT EXISTS egon_outbox.egon_cola_outbox_queue_member ("
+                            + "id bigint NOT NULL, shard_slot integer NOT NULL DEFAULT 0 CHECK (shard_slot >= 0), "
+                            + "instance_id varchar(128) NOT NULL, capabilities_json text NOT NULL CHECK (octet_length(capabilities_json) <= 32768), "
+                            + "last_seen_at timestamptz(6) NOT NULL, expires_at timestamptz(6) NOT NULL, "
+                            + "tenant_id bigint NOT NULL DEFAULT 0 CHECK (tenant_id = 0), "
+                            + "org_id bigint NOT NULL DEFAULT 0, dept_id bigint NOT NULL DEFAULT 0, "
+                            + "create_user_id varchar(128) NOT NULL, create_time timestamptz(6) NOT NULL, "
+                            + "update_user_id varchar(128) NOT NULL, update_time timestamptz(6) NOT NULL, "
+                            + "deleted_at timestamp(6) without time zone CHECK (deleted_at IS NULL), "
+                            + "version bigint NOT NULL DEFAULT 0 CHECK (version >= 0), "
+                            + "CONSTRAINT pk_outbox_queue_member PRIMARY KEY (id), "
+                            + "CONSTRAINT uk_outbox_queue_member_slot_instance UNIQUE (shard_slot, instance_id), "
+                            + "CONSTRAINT ck_outbox_queue_member_expiry CHECK (expires_at >= last_seen_at));");
+                } else {
+                    executeRawDdl(ds, "CREATE SCHEMA IF NOT EXISTS egon_outbox; "
+                            + "CREATE TABLE IF NOT EXISTS egon_outbox.egon_cola_outbox_queue_lease ("
+                            + "id bigint NOT NULL, shard_slot integer NOT NULL DEFAULT 0 CHECK (shard_slot >= 0), "
+                            + "channel varchar(64) NOT NULL, owner_instance_id varchar(128) NOT NULL, "
+                            + "epoch bigint NOT NULL CHECK (epoch > 0), expires_at timestamptz(6) NOT NULL, "
+                            + "tenant_id bigint NOT NULL DEFAULT 0 CHECK (tenant_id = 0), "
+                            + "org_id bigint NOT NULL DEFAULT 0, dept_id bigint NOT NULL DEFAULT 0, "
+                            + "create_user_id varchar(128) NOT NULL, create_time timestamptz(6) NOT NULL, "
+                            + "update_user_id varchar(128) NOT NULL, update_time timestamptz(6) NOT NULL, "
+                            + "deleted_at timestamp(6) without time zone CHECK (deleted_at IS NULL), "
+                            + "version bigint NOT NULL DEFAULT 0 CHECK (version >= 0), "
+                            + "CONSTRAINT pk_outbox_queue_lease PRIMARY KEY (id), "
+                            + "CONSTRAINT uk_outbox_queue_lease_slot_channel UNIQUE (shard_slot, channel));");
+                }
+            }
+        }
+    }
+
+    private static void executeRawDdl(DataSource ds, String sql) {
+        try (Connection conn = ds.getConnection(); var stmt = conn.createStatement()) {
+            stmt.execute(sql);
+        } catch (SQLException failure) {
+            throw new IllegalStateException("OUTBOX_TENANT_SHARD_DDL_FAILED", failure);
+        }
+    }
+
+    private record ReadinessBO(Map<String, DataSource> primaryDataSources,
+                               String routeFingerprint,
+                               List<EgonColaPhysicalTargetBO> tenantShardedNodes) {
     }
 
     private static final class SchemaScopedDataSource extends AbstractDataSource {

@@ -226,8 +226,12 @@ public class TransactionalOutboxAutoConfiguration {
             DeliveryHandlerRegistry handlerRegistry,
             OutboxAfterCommitBuffer afterCommitBuffer,
             OutboxMetrics metrics,
-            TransactionalOutboxProperties properties
+            TransactionalOutboxProperties properties,
+            OutboxInfrastructure infrastructure
     ) {
+        org.springframework.transaction.support.TransactionTemplate independentTx =
+                new org.springframework.transaction.support.TransactionTemplate(infrastructure.transactionManager());
+        independentTx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         return new DefaultTransactionalOutbox(
                 validator,
                 serializer,
@@ -238,7 +242,8 @@ public class TransactionalOutboxAutoConfiguration {
                 handlerRegistry,
                 afterCommitBuffer,
                 metrics,
-                properties
+                properties,
+                independentTx
         );
     }
 

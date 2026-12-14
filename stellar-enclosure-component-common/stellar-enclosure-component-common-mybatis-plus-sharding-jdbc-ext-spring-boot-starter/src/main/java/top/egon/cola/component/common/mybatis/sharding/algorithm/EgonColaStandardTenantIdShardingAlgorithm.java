@@ -16,6 +16,7 @@ import java.util.Set;
 public final class EgonColaStandardTenantIdShardingAlgorithm implements StandardShardingAlgorithm<Comparable<?>> {
 
     private volatile List<String> targetOrder = List.of();
+    private int tablesPerTarget = 1;
     private boolean requireCompleteTargets;
 
     @Override
@@ -31,7 +32,12 @@ public final class EgonColaStandardTenantIdShardingAlgorithm implements Standard
                 throw new IllegalArgumentException("STANDARD_TARGET_ORDER_INVALID");
             }
         }
+        int parsedTablesPerTarget = Integer.parseInt(properties.getProperty("tables-per-target", "1"));
+        if (parsedTablesPerTarget < 1 || parsedTablesPerTarget > 1024) {
+            throw new IllegalArgumentException("STANDARD_TABLES_PER_TARGET_INVALID");
+        }
         targetOrder = List.copyOf(orderedTargets);
+        tablesPerTarget = parsedTablesPerTarget;
         requireCompleteTargets = Boolean.parseBoolean(properties.getProperty("require-complete-targets", "false"));
     }
 
@@ -41,12 +47,16 @@ public final class EgonColaStandardTenantIdShardingAlgorithm implements Standard
             throw new IllegalArgumentException("SHARDING_KEY");
         }
         long tenant = EgonColaShardingValue.positive(value.getValue());
-        List<String> targets = targetOrder.stream().filter(available::contains).toList();
-        if (targets.isEmpty() || requireCompleteTargets && targets.size() != targetOrder.size()) {
+        if (requireCompleteTargets && !available.containsAll(targetOrder)) {
             throw new IllegalArgumentException("SHARDING_TARGET_UNAVAILABLE");
         }
-        int index = (int) Long.remainderUnsigned(tenant, targets.size());
-        return targets.get(index);
+        int totalSlots = Math.multiplyExact(targetOrder.size(), tablesPerTarget);
+        int globalSlot = (int) Long.remainderUnsigned(tenant, totalSlots);
+        String chosen = targetOrder.get(globalSlot / tablesPerTarget);
+        if (!available.contains(chosen)) {
+            throw new IllegalArgumentException("SHARDING_TARGET_UNAVAILABLE");
+        }
+        return chosen;
     }
 
     @Override

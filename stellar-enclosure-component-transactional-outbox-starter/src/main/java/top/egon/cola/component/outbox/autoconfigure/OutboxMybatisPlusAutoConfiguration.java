@@ -202,7 +202,7 @@ public class OutboxMybatisPlusAutoConfiguration {
             ConfigurableListableBeanFactory beanFactory
     ) {
         validateStoreInfrastructure(infrastructure, mybatisProperties, shardingProperties,
-                storageProperties, beanFactory);
+                storageProperties, profiles, beanFactory);
         TransactionalOutboxProperties outboxProperties = outboxPropertiesProvider.getIfAvailable();
         int maxClaimContentionRetries = outboxProperties == null
                 ? 8
@@ -260,6 +260,7 @@ public class OutboxMybatisPlusAutoConfiguration {
             EgonColaMybatisPlusProperties mybatisProperties,
             EgonColaShardingProperties shardingProperties,
             OutboxMpStorageProperties storageProperties,
+            Map<String, EgonColaRoutingProfileBO> profiles,
             ConfigurableListableBeanFactory beanFactory
     ) {
         int primaryGroupCount;
@@ -268,7 +269,11 @@ public class OutboxMybatisPlusAutoConfiguration {
         } catch (IllegalStateException failure) {
             throw new OutboxConfigurationException(failure.getMessage(), failure);
         }
-        if (primaryGroupCount > 1) {
+        EgonColaRoutingProfileBO msgProfile = profiles == null ? null : profiles.get("egon_cola_outbox_message");
+        boolean requireLegacyReadwriteGuard = primaryGroupCount > 1
+                && shardingProperties.getMode() == EgonColaShardingProperties.ModeEnum.SHARDING_READWRITE
+                && (msgProfile == null || msgProfile.kind() == EgonColaRoutingProfileBO.TableKindEnum.TECHNICAL_GROUP);
+        if (requireLegacyReadwriteGuard) {
             Object factory = beanFactory.getBean("egonColaShardingLogicalDataSourceFactory");
             if (!(factory instanceof OutboxLogicalDataSourceFactory outboxFactory)
                     || !outboxFactory.enforceSingleWriteGroup()) {

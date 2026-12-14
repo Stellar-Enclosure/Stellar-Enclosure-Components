@@ -23,6 +23,7 @@ import top.egon.cola.component.common.mybatis.sharding.EgonColaShardingPropertie
 import top.egon.cola.component.common.mybatis.sharding.resolver.EgonColaShardingWriteTargetResolver;
 import top.egon.cola.component.common.mybatis.sharding.algorithm.EgonColaGroupShardAlgorithm;
 import top.egon.cola.component.common.mybatis.sharding.algorithm.EgonColaGroupShardSlots;
+import top.egon.cola.component.common.mybatis.sharding.algorithm.EgonColaTenantOrSlotComplexShardingAlgorithm;
 import top.egon.cola.component.common.mybatis.sharding.strategy.EgonColaShardingStrategyNodes;
 
 import java.nio.charset.StandardCharsets;
@@ -180,7 +181,30 @@ public class EgonColaShardingTopologyValidator {
                 sharding.getTables().forEach((table, configured) -> {
                     EgonColaRoutingProfileBO profile = profiles.get(table);
                     var database = configured.getDatabaseStrategy();
-                    if (database == null || database.getStandard() == null || sharding.getShardingAlgorithms() == null) {
+                    if (database == null || sharding.getShardingAlgorithms() == null) {
+                        throw new EgonColaMybatisPlusConfigurationException("SHARDING_GUARD_ALGORITHM_UNSUPPORTED");
+                    }
+                    if (profile.kind() == TableKindEnum.TENANT_LEGACY && database.getComplex() != null) {
+                        List<EgonColaPhysicalTargetBO> nodes = profile.actualNodes().values().stream().flatMap(List::stream).toList();
+                        List<String> order = nodes.stream().map(EgonColaPhysicalTargetBO::group).distinct().toList();
+                        var dbAlg = sharding.getShardingAlgorithms().get(database.getComplex().getShardingAlgorithmName());
+                        var tblComplex = configured.getTableStrategy() == null ? null : configured.getTableStrategy().getComplex();
+                        var tblAlg = tblComplex == null ? null : sharding.getShardingAlgorithms().get(tblComplex.getShardingAlgorithmName());
+                        int expectedPerGroup = nodes.size() / Math.max(1, order.size());
+                        if (dbAlg == null || tblAlg == null
+                                || !"CLASS_BASED".equals(dbAlg.getType()) || !"CLASS_BASED".equals(tblAlg.getType())
+                                || !EgonColaTenantOrSlotComplexShardingAlgorithm.class.getName().equals(dbAlg.getProps().getProperty("algorithmClassName"))
+                                || !EgonColaTenantOrSlotComplexShardingAlgorithm.class.getName().equals(tblAlg.getProps().getProperty("algorithmClassName"))
+                                || !"true".equals(dbAlg.getProps().getProperty("require-complete-targets"))
+                                || !String.join(",", order).equals(dbAlg.getProps().getProperty("target-order"))
+                                || Integer.parseInt(dbAlg.getProps().getProperty("tables-per-target", "1")) != expectedPerGroup
+                                || !String.join(",", nodes.stream().map(EgonColaPhysicalTargetBO::table).toList())
+                                        .equals(tblAlg.getProps().getProperty("target-order"))) {
+                            throw new EgonColaMybatisPlusConfigurationException("SHARDING_GUARD_ALGORITHM_UNSUPPORTED");
+                        }
+                        return;
+                    }
+                    if (database.getStandard() == null) {
                         throw new EgonColaMybatisPlusConfigurationException("SHARDING_GUARD_ALGORITHM_UNSUPPORTED");
                     }
                     var algorithm = sharding.getShardingAlgorithms().get(database.getStandard().getShardingAlgorithmName());
@@ -205,9 +229,11 @@ public class EgonColaShardingTopologyValidator {
                     String className = props.getProperty("algorithmClassName");
                     if (profile.kind() == TableKindEnum.TENANT_LEGACY) {
                         List<EgonColaPhysicalTargetBO> nodes = profile.actualNodes().values().stream().flatMap(List::stream).toList();
-                        List<String> order = nodes.stream().map(EgonColaPhysicalTargetBO::group).toList();
+                        List<String> order = nodes.stream().map(EgonColaPhysicalTargetBO::group).distinct().toList();
+                        int expectedPerGroup = nodes.size() / Math.max(1, order.size());
                         if (!Objects.equals(className, "top.egon.cola.component.common.mybatis.sharding.algorithm.EgonColaStandardTenantIdShardingAlgorithm")
-                                || new HashSet<>(order).size() != order.size()
+                                || nodes.size() != order.size() * expectedPerGroup
+                                || Integer.parseInt(props.getProperty("tables-per-target", "1")) != expectedPerGroup
                                 || !"true".equals(props.getProperty("require-complete-targets"))
                                 || !String.join(",", order).equals(props.getProperty("target-order"))) {
                             throw new EgonColaMybatisPlusConfigurationException("SHARDING_GUARD_ALGORITHM_UNSUPPORTED");
@@ -285,7 +311,19 @@ public class EgonColaShardingTopologyValidator {
             return;
         }
         sharding.getTables().forEach((table, configured) -> {
+            String complexClassName = null;
             if (configured.getTableStrategy() != null && configured.getTableStrategy().getComplex() != null
+                    && sharding.getShardingAlgorithms() != null
+                    && configured.getTableStrategy().getComplex().getShardingAlgorithmName() != null) {
+                var alg = sharding.getShardingAlgorithms()
+                        .get(configured.getTableStrategy().getComplex().getShardingAlgorithmName());
+                if (alg != null && alg.getProps() != null) {
+                    complexClassName = alg.getProps().getProperty("algorithmClassName");
+                }
+            }
+            boolean dualKeyTenantLegacy = EgonColaTenantOrSlotComplexShardingAlgorithm.class.getName().equals(complexClassName);
+            if (!dualKeyTenantLegacy && configured.getTableStrategy() != null
+                    && configured.getTableStrategy().getComplex() != null
                     && configured.getActualDataNodes() != null) {
                 Properties props = new Properties();
                 if (sharding.getShardingAlgorithms() != null

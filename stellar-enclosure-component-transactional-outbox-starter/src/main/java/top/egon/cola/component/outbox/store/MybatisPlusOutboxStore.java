@@ -486,13 +486,14 @@ public class MybatisPlusOutboxStore implements OutboxStore {
     private <T> T runSafeTransaction(DispatchResources resources, int slot, Supplier<T> operation, long started) {
         long budget = resources.options().getCoordination().getClaimTimeout().toNanos();
         try {
-            return resources.transaction().execute(status -> OutboxShardContext.withSlot(slot, () -> {
-                T result = operation.get();
-                if (System.nanoTime() - started >= budget) {
-                    throw new OutboxStorageException("Outbox shard operation exceeded its transaction budget");
-                }
-                return result;
-            }));
+            return resources.transaction().execute(status -> OutboxShardContext.withSlot(
+                    slot, !shardRouting.isTenantSharded(), () -> {
+                        T result = operation.get();
+                        if (System.nanoTime() - started >= budget) {
+                            throw new OutboxStorageException("Outbox shard operation exceeded its transaction budget");
+                        }
+                        return result;
+                    }));
         } catch (DataAccessException failure) {
             throw storageFailure("Outbox shard transaction failed", failure);
         }
@@ -521,25 +522,29 @@ public class MybatisPlusOutboxStore implements OutboxStore {
         if (storageProperties.isMigrationMode()) {
             throw new OutboxConfigurationException("OUTBOX_MIGRATION_MODE");
         }
-        int shardSlot = shardRouting.currentSlot();
+        long contextTenantId = shardRouting.isTenantSharded() ? technicalContext.currentContextTenantId() : 0L;
+        int shardSlot = shardRouting.isTenantSharded()
+                ? shardRouting.resolveTenantSlot(contextTenantId)
+                : shardRouting.currentSlot();
         shardRouting.validateIdentity(shardSlot, record.messageId(), record.idempotencyKey());
         try {
-            return OutboxShardContext.withSlot(shardSlot, () -> technicalContext.execute(() -> {
-                OutboxMessagePO message = converter.toInsertPO(record);
-                message.setShardSlot(shardSlot);
-                if (message.getNextAttemptAt() == null) {
-                    message.setNextAttemptAt(clock.instant());
-                }
-                message.setId(SnowflakeIdGenerator.nextLongId());
-                message.setStatus(lifecycle.evaluate(
-                        OutboxLifecycleStateMachineFactory.NEW_STATE,
-                        OutboxLifecycleSignalEnum.ENQUEUE, 0, record.maxAttempts()));
-                message.setAttemptCount(0);
-                if (repository.insertMessage(message) == 1) {
-                    return new OutboxReceipt(record.messageId(), record.idempotencyKey(), true);
-                }
-                return resolveExisting(record);
-            }));
+            return OutboxShardContext.withSlot(shardSlot, !shardRouting.isTenantSharded(),
+                    () -> technicalContext.executeForTenant(contextTenantId, () -> {
+                        OutboxMessagePO message = converter.toInsertPO(record);
+                        message.setShardSlot(shardSlot);
+                        if (message.getNextAttemptAt() == null) {
+                            message.setNextAttemptAt(clock.instant());
+                        }
+                        message.setId(SnowflakeIdGenerator.nextLongId());
+                        message.setStatus(lifecycle.evaluate(
+                                OutboxLifecycleStateMachineFactory.NEW_STATE,
+                                OutboxLifecycleSignalEnum.ENQUEUE, 0, record.maxAttempts()));
+                        message.setAttemptCount(0);
+                        if (repository.insertMessage(message) == 1) {
+                            return new OutboxReceipt(record.messageId(), record.idempotencyKey(), true);
+                        }
+                        return resolveExisting(record);
+                    }));
         } catch (OutboxIdempotencyConflictException | OutboxStorageException failure) {
             throw failure;
         } catch (DataAccessException failure) {
@@ -863,7 +868,7 @@ public class MybatisPlusOutboxStore implements OutboxStore {
                 return safeTransaction(safeDispatch, shardSlot, () -> technicalContext.execute(operation));
             }
             return workerTransaction.execute(status -> OutboxShardContext.withSlot(
-                    shardSlot, () -> technicalContext.execute(operation)));
+                    shardSlot, !shardRouting.isTenantSharded(), () -> technicalContext.execute(operation)));
         } catch (OutboxStorageException failure) {
             throw failure;
         } catch (DataAccessException failure) {

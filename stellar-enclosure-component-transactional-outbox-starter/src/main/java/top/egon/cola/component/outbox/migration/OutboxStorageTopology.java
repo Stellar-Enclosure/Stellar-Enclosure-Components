@@ -29,10 +29,16 @@ public final class OutboxStorageTopology {
             throw new IllegalStateException("OUTBOX_SINGLE_PRIMARY_REQUIRED");
         }
         if (properties.getMode() == ModeEnum.SHARDING) {
-            if (sources.size() != 1 || sources.getFirst().role() != DataSourceRoleEnum.PRIMARY) {
-                throw new IllegalStateException("OUTBOX_SINGLE_PRIMARY_REQUIRED");
+            Map<String, PhysicalDataSourceProperties> primaries = new TreeMap<>();
+            for (PhysicalDataSourceProperties source : sources) {
+                String key = sources.size() == 1 ? source.name()
+                        : (source.logicalName() == null || source.logicalName().isBlank() ? source.name() : source.logicalName());
+                if (source.role() != DataSourceRoleEnum.PRIMARY
+                        || primaries.putIfAbsent(key, source) != null) {
+                    throw new IllegalStateException("OUTBOX_SHARD_TOPOLOGY_INVALID");
+                }
             }
-            return Map.of(sources.getFirst().name(), sources.getFirst());
+            return Map.copyOf(primaries);
         }
         if (properties.getMode() != ModeEnum.SHARDING_READWRITE) {
             throw new IllegalStateException("OUTBOX_SINGLE_PRIMARY_REQUIRED");

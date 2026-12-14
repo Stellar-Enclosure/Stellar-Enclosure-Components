@@ -131,7 +131,28 @@ public class OutboxSchemaMetadataValidator extends BaseValidator {
     }
 
     public void validate() {
-        for (DataSource primary : ddlInitializer.physicalMetadataDataSources(routeFingerprint).values()) {
+        Map<String, DataSource> primaries = ddlInitializer.physicalMetadataDataSources(routeFingerprint);
+        if (ddlInitializer.isTenantShardedMode()) {
+            for (var node : ddlInitializer.tenantShardedNodes(routeFingerprint)) {
+                DataSource primary = primaries.get(node.group());
+                if (primary == null) {
+                    throw schemaFailure("PRIMARY_MISSING: " + node.group());
+                }
+                try (Connection connection = primary.getConnection()) {
+                    connection.setReadOnly(true);
+                    DatabaseMetaData metadata = connection.getMetaData();
+                    if (!"PostgreSQL".equals(metadata.getDatabaseProductName())) {
+                        throw schemaFailure("POSTGRESQL_REQUIRED");
+                    }
+                    validateColumns(metadata, node.table(), MESSAGE_COLUMNS);
+                } catch (SQLException failure) {
+                    throw new OutboxConfigurationException("Transactional outbox sharded schema metadata validation failed", failure);
+                }
+            }
+            log.info("outbox tenant-sharded schema metadata validated: schema={} routeFingerprint={}", SCHEMA, routeFingerprint);
+            return;
+        }
+        for (DataSource primary : primaries.values()) {
             validatePrimary(primary);
         }
         log.info("outbox schema metadata validated: schema={} routeFingerprint={}", SCHEMA, routeFingerprint);

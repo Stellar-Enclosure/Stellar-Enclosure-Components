@@ -99,8 +99,12 @@ public class EgonColaComplexTenantThenBusinessShardingStrategy implements EgonCo
         if (groups.isEmpty()) {
             throw new EgonColaMybatisPlusConfigurationException("BROADCAST_PRIMARY_REQUIRED");
         }
-        int tenantSlotCount = nextPowerOfTwo(groups.size());
-        int secondaryBucketCount = 2;
+        int tenantSlotCount = table.tenantSlotCount() != null
+                ? table.tenantSlotCount() : nextPowerOfTwo(groups.size());
+        int secondaryBucketCount = table.secondaryBucketCount() != null
+                ? table.secondaryBucketCount() : 2;
+        int maxReadFanoutTables = table.maxReadFanoutTables() != null
+                ? table.maxReadFanoutTables() : secondaryBucketCount;
         Map<Integer, String> tenantSlotMap = new TreeMap<>();
         Map<PartitionKeyBO, List<EgonColaPhysicalTargetBO>> actualNodes = new LinkedHashMap<>();
         for (int slot = 0; slot < tenantSlotCount; slot++) {
@@ -112,19 +116,23 @@ public class EgonColaComplexTenantThenBusinessShardingStrategy implements EgonCo
                 actualNodes.put(new PartitionKeyBO(slot, bucket), List.of(node));
             }
         }
-        return new EgonColaRoutingProfileBO(
-                logicalTable,
-                TableKindEnum.TENANT_ID_TWO_LEVEL,
-                "mix64-v1",
-                tenantSlotCount,
-                secondaryBucketCount,
-                tenantSlotMap,
-                table.rootKeyName(),
-                table.rootKeyName(),
-                EgonColaShardingStrategyNodes.SEED,
-                actualNodes,
-                secondaryBucketCount,
-                null);
+        try {
+            return new EgonColaRoutingProfileBO(
+                    logicalTable,
+                    TableKindEnum.TENANT_ID_TWO_LEVEL,
+                    "mix64-v1",
+                    tenantSlotCount,
+                    secondaryBucketCount,
+                    tenantSlotMap,
+                    table.rootKeyName(),
+                    table.rootKeyName(),
+                    EgonColaShardingStrategyNodes.SEED,
+                    actualNodes,
+                    maxReadFanoutTables,
+                    null);
+        } catch (IllegalArgumentException invalid) {
+            throw new EgonColaMybatisPlusConfigurationException("INVALID_TOPOLOGY", invalid);
+        }
     }
 
     private static int nextPowerOfTwo(int count) {

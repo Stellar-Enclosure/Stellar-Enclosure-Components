@@ -23,6 +23,7 @@ public final class OutboxShardRouting {
 
     private final DataSource dataSource;
     private final Map<Integer, String> slots;
+    private final boolean tenantSharded;
 
     public OutboxShardRouting(DataSource dataSource, EgonColaShardingProperties properties,
                               Map<String, EgonColaRoutingProfileBO> profiles) {
@@ -31,20 +32,46 @@ public final class OutboxShardRouting {
         if (profile == null) {
             throw new OutboxConfigurationException("OUTBOX_SHARD_TOPOLOGY_REQUIRED");
         }
-        Map<Integer, String> resolved = switch (profile.kind()) {
-            case SINGLE -> Map.of(0, profile.actualNodes().get(new PartitionKeyBO(0, 0)).getFirst().group());
-            case TECHNICAL_GROUP -> profile.tenantSlotMap();
-            default -> throw new OutboxConfigurationException("OUTBOX_SHARD_TOPOLOGY_REQUIRED");
-        };
         Set<String> primaries = OutboxStorageTopology.primaries(properties).keySet();
-        if (!Set.copyOf(resolved.values()).equals(primaries)
-                || resolved.size() > 1 && properties.getMode() != EgonColaShardingProperties.ModeEnum.SHARDING_READWRITE) {
-            throw new OutboxConfigurationException("OUTBOX_SHARD_TOPOLOGY_MISMATCH");
+        boolean isTenantLegacy = profile.kind() == EgonColaRoutingProfileBO.TableKindEnum.TENANT_LEGACY;
+        Map<Integer, String> resolved;
+        switch (profile.kind()) {
+            case SINGLE -> {
+                String singleGroup = profile.actualNodes().get(new PartitionKeyBO(0, 0)).getFirst().group();
+                if (!primaries.contains(singleGroup)) {
+                    throw new OutboxConfigurationException("OUTBOX_SHARD_TOPOLOGY_MISMATCH");
+                }
+                resolved = Map.of(0, singleGroup);
+            }
+            case TECHNICAL_GROUP -> {
+                resolved = profile.tenantSlotMap();
+                if (!Set.copyOf(resolved.values()).equals(primaries)
+                        || resolved.size() > 1 && properties.getMode() != EgonColaShardingProperties.ModeEnum.SHARDING_READWRITE) {
+                    throw new OutboxConfigurationException("OUTBOX_SHARD_TOPOLOGY_MISMATCH");
+                }
+            }
+            case TENANT_LEGACY -> {
+                List<EgonColaPhysicalTargetBO> nodes = profile.actualNodes().get(new PartitionKeyBO(0, 0));
+                if (nodes == null || nodes.isEmpty()) {
+                    throw new OutboxConfigurationException("OUTBOX_SHARD_TOPOLOGY_REQUIRED");
+                }
+                Map<Integer, String> bySlot = new TreeMap<>();
+                for (int index = 0; index < nodes.size(); index++) {
+                    String group = nodes.get(index).group();
+                    if (!primaries.contains(group)) {
+                        throw new OutboxConfigurationException("OUTBOX_SHARD_TOPOLOGY_MISMATCH");
+                    }
+                    bySlot.put(index, group);
+                }
+                resolved = bySlot;
+            }
+            default -> throw new OutboxConfigurationException("OUTBOX_SHARD_TOPOLOGY_REQUIRED");
         }
         if (profiles.containsKey(QUEUE_MEMBER_TABLE) || profiles.containsKey(QUEUE_LEASE_TABLE)) {
             requireQueueProfiles(profiles);
         }
         this.slots = Map.copyOf(new TreeMap<>(resolved));
+        this.tenantSharded = isTenantLegacy;
     }
 
     public static void requireQueueProfiles(Map<String, EgonColaRoutingProfileBO> profiles) {
@@ -54,7 +81,14 @@ public final class OutboxShardRouting {
         }
         for (String table : List.of(QUEUE_MEMBER_TABLE, QUEUE_LEASE_TABLE)) {
             var queue = profiles.get(table);
-            if (queue == null || queue.kind() != message.kind()
+            if (queue == null) {
+                throw new OutboxConfigurationException("OUTBOX_QUEUE_TOPOLOGY_MISMATCH: " + table);
+            }
+            if (message.kind() == EgonColaRoutingProfileBO.TableKindEnum.TENANT_LEGACY
+                    && queue.kind() == EgonColaRoutingProfileBO.TableKindEnum.SINGLE) {
+                continue;
+            }
+            if (queue.kind() != message.kind()
                     || !queue.tenantSlotMap().equals(message.tenantSlotMap())
                     || !queue.actualNodes().keySet().equals(message.actualNodes().keySet())) {
                 throw new OutboxConfigurationException("OUTBOX_QUEUE_TOPOLOGY_MISMATCH: " + table);
@@ -75,6 +109,18 @@ public final class OutboxShardRouting {
     public OutboxShardRouting() {
         this.dataSource = null;
         this.slots = Map.of(0, "legacy");
+        this.tenantSharded = false;
+    }
+
+    public boolean isTenantSharded() {
+        return tenantSharded;
+    }
+
+    public int resolveTenantSlot(long tenantId) {
+        if (slots.size() == 1 || tenantId <= 0) {
+            return 0;
+        }
+        return (int) Long.remainderUnsigned(tenantId, slots.size());
     }
 
     public int currentSlot() {
@@ -89,6 +135,9 @@ public final class OutboxShardRouting {
                 }
             }
         }
+        if (tenantSharded) {
+            return 0;
+        }
         EgonColaTransactionWriteTarget.markRollbackOnly(dataSource);
         throw new OutboxConfigurationException("OUTBOX_BUSINESS_WRITE_TARGET_REQUIRED");
     }
@@ -100,13 +149,16 @@ public final class OutboxShardRouting {
         }
         var target = EgonColaTransactionWriteTarget.capture(dataSource);
         if (target == null) {
+            if (tenantSharded) {
+                return;
+            }
             throw new OutboxConfigurationException("OUTBOX_TRANSACTION_REQUIRED");
         }
         target.pin(group, null);
     }
 
     public String generatedIdentity(String generated) {
-        if (slots.size() == 1) {
+        if (slots.size() == 1 || tenantSharded) {
             return generated;
         }
         try {
@@ -122,7 +174,7 @@ public final class OutboxShardRouting {
     }
 
     public void validateIdentity(int slot, String messageId, String idempotencyKey) {
-        if (slots.size() == 1) {
+        if (slots.size() == 1 || tenantSharded) {
             return;
         }
         try {

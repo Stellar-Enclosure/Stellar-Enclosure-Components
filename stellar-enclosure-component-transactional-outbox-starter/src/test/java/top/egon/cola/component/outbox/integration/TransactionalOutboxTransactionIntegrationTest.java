@@ -134,12 +134,34 @@ class TransactionalOutboxTransactionIntegrationTest extends PostgresqlOutboxTest
                 .isInstanceOf(OutboxTransactionMismatchException.class);
     }
 
+    @Test
+    void shouldAllowEnqueueOutsideTransactionByDefault() {
+        TransactionalOutboxProperties nonStrict = new TransactionalOutboxProperties();
+        TransactionalOutbox independentOutbox = new DefaultTransactionalOutbox(
+                new OutboxMessageValidator(objectMapper, 1_048_576, 64, 16_384, VALIDATION_UTILS),
+                new JacksonOutboxMessageSerializer(objectMapper),
+                new UuidOutboxIdGenerator(),
+                objectMapper,
+                new OutboxTransactionGuard(dataSource),
+                outboxStore(),
+                new DeliveryHandlerRegistry(List.of(new NoOpHttpDeliveryHandler())),
+                new OutboxAfterCommitBuffer(event -> committedEvents.add((OutboxCommittedEvent) event), new NoopOutboxMetrics()),
+                new NoopOutboxMetrics(),
+                nonStrict,
+                transactionTemplate
+        );
+        var receipt = independentOutbox.enqueue(message("order-non-strict"));
+        assertThat(receipt.created()).isTrue();
+        assertThat(committedEvents).hasSize(1);
+    }
+
     private TransactionalOutbox createOutbox(
             OutboxStore store,
             javax.sql.DataSource selectedDataSource,
             ApplicationEventPublisher publisher
     ) {
         TransactionalOutboxProperties properties = new TransactionalOutboxProperties();
+        properties.setRequireActiveTransaction(true);
         return new DefaultTransactionalOutbox(
                 new OutboxMessageValidator(objectMapper, 1_048_576, 64, 16_384, VALIDATION_UTILS),
                 new JacksonOutboxMessageSerializer(objectMapper),

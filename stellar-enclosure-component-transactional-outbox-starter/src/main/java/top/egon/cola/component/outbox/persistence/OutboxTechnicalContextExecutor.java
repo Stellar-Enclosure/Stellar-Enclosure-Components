@@ -28,23 +28,41 @@ public class OutboxTechnicalContextExecutor {
     @Qualifier("egon.cola.component.mybatis-plus-top.egon.cola.component.common.mybatis.autoconfigure.EgonColaMybatisPlusProperties")
     private final EgonColaMybatisPlusProperties properties;
 
+    public long currentContextTenantId() {
+        String raw = MDC.get(properties.getTenantId().getMdcKey());
+        if (raw == null || raw.isBlank()) {
+            return 0L;
+        }
+        try {
+            long parsed = Long.parseLong(raw.trim());
+            return Math.max(0L, parsed);
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
     public <T> T execute(@NotNull Supplier<T> action) {
-        return executeWithUser(OutboxMessageDAO.class, action, TECHNICAL_USER_ID);
+        return executeWithTenantAndUser(OutboxMessageDAO.class, TECHNICAL_TENANT_ID, TECHNICAL_USER_ID, action);
+    }
+
+    public <T> T executeForTenant(long tenantId, @NotNull Supplier<T> action) {
+        String tenantValue = tenantId > 0 ? Long.toString(tenantId) : TECHNICAL_TENANT_ID;
+        return executeWithTenantAndUser(OutboxMessageDAO.class, tenantValue, TECHNICAL_USER_ID, action);
     }
 
     public <T> T executeMigration(@NotNull Supplier<T> action) {
-        return executeWithUser(OutboxMessageDAO.class, action, MIGRATION_USER_ID);
+        return executeWithTenantAndUser(OutboxMessageDAO.class, TECHNICAL_TENANT_ID, MIGRATION_USER_ID, action);
     }
 
     public <T> T executeMember(@NotNull Supplier<T> action) {
-        return executeWithUser(OutboxQueueMemberDAO.class, action, TECHNICAL_USER_ID);
+        return executeWithTenantAndUser(OutboxQueueMemberDAO.class, TECHNICAL_TENANT_ID, TECHNICAL_USER_ID, action);
     }
 
     public <T> T executeLease(@NotNull Supplier<T> action) {
-        return executeWithUser(OutboxQueueLeaseDAO.class, action, TECHNICAL_USER_ID);
+        return executeWithTenantAndUser(OutboxQueueLeaseDAO.class, TECHNICAL_TENANT_ID, TECHNICAL_USER_ID, action);
     }
 
-    private <T> T executeWithUser(Class<?> mapper, Supplier<T> action, String userId) {
+    private <T> T executeWithTenantAndUser(Class<?> mapper, String tenantIdValue, String userId, Supplier<T> action) {
         if (action == null) {
             throw new IllegalArgumentException("OUTBOX_TECHNICAL_ACTION_REQUIRED");
         }
@@ -57,7 +75,7 @@ public class OutboxTechnicalContextExecutor {
         String previousTenantId = MDC.get(tenantMdcKey);
         String previousUserId = MDC.get(userIdMdcKey);
         try {
-            MDC.put(tenantMdcKey, TECHNICAL_TENANT_ID);
+            MDC.put(tenantMdcKey, tenantIdValue);
             MDC.put(userIdMdcKey, userId);
             return EgonColaTechnicalTenantScope.execute(mapper, action);
         } finally {

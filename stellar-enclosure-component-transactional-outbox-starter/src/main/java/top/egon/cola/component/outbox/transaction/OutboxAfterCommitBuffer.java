@@ -23,6 +23,15 @@ public class OutboxAfterCommitBuffer {
     }
 
     public void record(String messageId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            try {
+                publisher.publishEvent(new OutboxCommittedEvent(java.util.List.of(messageId)));
+            } catch (RuntimeException exception) {
+                metrics.wakeupRejected();
+                LOGGER.warn("Transactional outbox immediate wake event failed for 1 message");
+            }
+            return;
+        }
         OutboxSynchronization synchronization = TransactionSynchronizationManager
                 .getSynchronizations()
                 .stream()

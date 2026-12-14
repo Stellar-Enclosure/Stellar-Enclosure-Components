@@ -16,7 +16,10 @@ final class OutboxPrimaryReadPolicy {
             + "next_attempt_at, locked_by, locked_until, last_error_code, last_error_message, created_at, updated_at, completed_at";
     private static final String TABLE = "egon_outbox.egon_cola_outbox_message";
 
-    private static final Set<String> ALLOWED = Set.of(
+    private static final Set<String> ALLOWED;
+
+    static {
+        java.util.Set<String> base = Set.of(
             canonical("SELECT id, shard_slot, tenant_id, org_id, dept_id, create_user_id, create_time, update_user_id, update_time, deleted_at, version, "
                     + "instance_id, capabilities_json, last_seen_at, expires_at, clock_timestamp() AS database_time "
                     + "FROM egon_outbox.egon_cola_outbox_queue_member WHERE shard_slot = ? AND tenant_id = 0 "
@@ -47,19 +50,38 @@ final class OutboxPrimaryReadPolicy {
                     + "AND status IN ('PENDING','RETRY_WAIT') AND next_attempt_at <= statement_timestamp() "
                     + "ORDER BY next_attempt_at, id LIMIT ? FOR UPDATE NOWAIT"),
             canonical("SELECT " + COLUMNS + " FROM " + TABLE
+                    + " WHERE shard_slot = ? AND channel = ? AND deleted_at IS NULL "
+                    + "AND status IN ('PENDING','RETRY_WAIT') AND next_attempt_at <= statement_timestamp() "
+                    + "ORDER BY next_attempt_at, id LIMIT ? FOR UPDATE NOWAIT"),
+            canonical("SELECT " + COLUMNS + " FROM " + TABLE
                     + " WHERE shard_slot = ? AND channel = ? AND tenant_id = 0 AND deleted_at IS NULL "
+                    + "AND status = 'PROCESSING' AND locked_until <= statement_timestamp() "
+                    + "ORDER BY locked_until, id LIMIT ? FOR UPDATE NOWAIT"),
+            canonical("SELECT " + COLUMNS + " FROM " + TABLE
+                    + " WHERE shard_slot = ? AND channel = ? AND deleted_at IS NULL "
                     + "AND status = 'PROCESSING' AND locked_until <= statement_timestamp() "
                     + "ORDER BY locked_until, id LIMIT ? FOR UPDATE NOWAIT"),
             canonical("SELECT " + COLUMNS + " FROM " + TABLE
                     + " WHERE id = ? AND shard_slot = ? AND tenant_id = 0 AND deleted_at IS NULL FOR UPDATE"),
             canonical("SELECT " + COLUMNS + " FROM " + TABLE
+                    + " WHERE id = ? AND shard_slot = ? AND deleted_at IS NULL FOR UPDATE"),
+            canonical("SELECT " + COLUMNS + " FROM " + TABLE
                     + " WHERE shard_slot = ? AND tenant_id = 0 AND deleted_at IS NULL AND (message_id = ? OR idempotency_key = ?)"
+                    + " ORDER BY id FOR UPDATE"),
+            canonical("SELECT " + COLUMNS + " FROM " + TABLE
+                    + " WHERE shard_slot = ? AND deleted_at IS NULL AND (message_id = ? OR idempotency_key = ?)"
                     + " ORDER BY id FOR UPDATE"),
             canonical("SELECT pg_try_advisory_xact_lock(id) FROM " + TABLE
                     + " WHERE id = ? AND shard_slot = ? AND tenant_id = 0 AND deleted_at IS NULL FOR UPDATE NOWAIT"),
+            canonical("SELECT pg_try_advisory_xact_lock(id) FROM " + TABLE
+                    + " WHERE id = ? AND shard_slot = ? AND deleted_at IS NULL FOR UPDATE NOWAIT"),
             canonical("SELECT " + COLUMNS + " FROM " + TABLE
                     + " WHERE id = ? AND shard_slot = ? AND status = 'PROCESSING' AND locked_by = ?"
                     + " AND locked_until > clock_timestamp() AND tenant_id = 0"
+                    + " AND deleted_at IS NULL FOR UPDATE"),
+            canonical("SELECT " + COLUMNS + " FROM " + TABLE
+                    + " WHERE id = ? AND shard_slot = ? AND status = 'PROCESSING' AND locked_by = ?"
+                    + " AND locked_until > clock_timestamp()"
                     + " AND deleted_at IS NULL FOR UPDATE"),
             canonical("SELECT script,type,version,checksum,route_fingerprint,tenant_id"
                     + " FROM egon_outbox.ddl_history ORDER BY version"),
@@ -67,7 +89,9 @@ final class OutboxPrimaryReadPolicy {
                     + " FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class t ON t.oid = c.conrelid"
                     + " JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace"
                     + " WHERE n.nspname = ? AND t.relname = ?")
-    );
+        );
+        ALLOWED = Set.copyOf(base);
+    }
 
     private OutboxPrimaryReadPolicy() {
     }
@@ -85,6 +109,7 @@ final class OutboxPrimaryReadPolicy {
     }
 
     private static String normalize(String sql) {
-        return sql.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+        return sql.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT)
+                .replaceAll("egon_outbox\\.egon_cola_outbox_message_t\\d+\\b", "egon_outbox.egon_cola_outbox_message");
     }
 }

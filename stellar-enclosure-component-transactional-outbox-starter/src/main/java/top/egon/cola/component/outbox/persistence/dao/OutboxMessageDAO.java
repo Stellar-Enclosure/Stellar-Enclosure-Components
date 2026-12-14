@@ -24,7 +24,8 @@ import java.util.List;
 /** Explicit persistence operations with fixed tenant predicates for the technical outbox table. */
 @EgonColaExplicitTenantScopeMapper(
         technicalModel = OutboxMessagePO.class,
-        technicalTable = "egon_outbox.egon_cola_outbox_message")
+        technicalTable = "egon_outbox.egon_cola_outbox_message",
+        allowPositiveTenant = true)
 @Mapper
 @Validated
 public interface OutboxMessageDAO extends EgonColaMapper<OutboxMessagePO> {

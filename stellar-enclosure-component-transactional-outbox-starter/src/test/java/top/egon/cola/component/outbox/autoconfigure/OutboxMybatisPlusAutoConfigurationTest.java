@@ -234,13 +234,9 @@ class OutboxMybatisPlusAutoConfigurationTest {
     }
 
     @Test
-    void multiplePrimaryDatasourcesFailClosed() {
+    void multiplePrimaryDatasourcesAreSupportedInShardingMode() {
         contextRunner.withPropertyValues("test.outbox.multiple-primary=true")
-                .run(context -> {
-                    assertThat(context).hasFailed();
-                    assertThat(context.getStartupFailure().toString())
-                            .contains("OUTBOX_SINGLE_PRIMARY_REQUIRED");
-                });
+                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(MybatisPlusOutboxStore.class));
     }
 
     @Test

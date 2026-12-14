@@ -23,6 +23,10 @@ public final class EgonColaTechnicalTenantScope {
     private EgonColaTechnicalTenantScope() {
     }
 
+    public static boolean isActive() {
+        return CURRENT.get() != null;
+    }
+
     /** Binds only the capability; trusted caller context must independently supply MDC tenant zero. */
     public static <T> T execute(Class<?> mapperType, Supplier<T> action) {
         Objects.requireNonNull(action, "action");
@@ -52,7 +56,8 @@ public final class EgonColaTechnicalTenantScope {
         if (!declared.equals(CURRENT.get())) {
             throw scopeRequired();
         }
-        if (EgonColaTenantIdProvider.currentTenantId() != 0L) {
+        long currentTenant = EgonColaTenantIdProvider.currentTenantId();
+        if (declared.allowPositiveTenant() ? currentTenant < 0L : currentTenant != 0L) {
             throw new IllegalStateException("TENANT_CONTEXT_MISMATCH");
         }
     }
@@ -69,8 +74,16 @@ public final class EgonColaTechnicalTenantScope {
         ScopeVO active = CURRENT.get();
         ScopeVO declared = statementDescriptor(statement);
         if (tenantId > 0) {
-            if (active != null && active.modelType() == modelType
-                    || declared != null && declared.modelType() == modelType) {
+            if (active != null && active.modelType() == modelType) {
+                if (!active.allowPositiveTenant()
+                        || !active.mapperType().getName().equals(namespace(statement))
+                        || declared == null || !active.equals(declared)
+                        || !active.table().equals(modelTable(modelType))) {
+                    throw new IllegalStateException("TECHNICAL_TENANT_FIXED_ZERO_REQUIRED");
+                }
+                return;
+            }
+            if (declared != null && declared.modelType() == modelType) {
                 throw new IllegalStateException("TECHNICAL_TENANT_FIXED_ZERO_REQUIRED");
             }
             return;
@@ -178,7 +191,7 @@ public final class EgonColaTechnicalTenantScope {
                 || !marker.technicalTable().equals(modelTable(marker.technicalModel()))) {
             throw new IllegalArgumentException("Technical tenant Mapper must declare its exact model and schema.table");
         }
-        return new ScopeVO(mapperType, marker.technicalModel(), marker.technicalTable());
+        return new ScopeVO(mapperType, marker.technicalModel(), marker.technicalTable(), marker.allowPositiveTenant());
     }
 
     private static boolean isTechnical(EgonColaExplicitTenantScopeMapper marker) {
@@ -206,5 +219,5 @@ public final class EgonColaTechnicalTenantScope {
         return new IllegalStateException("TECHNICAL_TENANT_SCOPE_REQUIRED");
     }
 
-    private record ScopeVO(Class<?> mapperType, Class<?> modelType, String table) { }
+    private record ScopeVO(Class<?> mapperType, Class<?> modelType, String table, boolean allowPositiveTenant) { }
 }

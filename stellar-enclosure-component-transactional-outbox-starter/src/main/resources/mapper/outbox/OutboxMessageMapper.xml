@@ -48,6 +48,11 @@
 
     <sql id="outboxShardBinding">
         <bind name="_outboxSlot" value="@top.egon.cola.component.outbox.persistence.OutboxShardContext@currentSlot()"/>
+        <bind name="_outboxFixedZeroTenant" value="@top.egon.cola.component.outbox.persistence.OutboxShardContext@isFixedZeroTenant()"/>
+    </sql>
+
+    <sql id="outboxTenantPredicate">
+        <if test="_outboxFixedZeroTenant">AND tenant_id = 0</if>
     </sql>
 
     <insert id="insertMessage">
@@ -97,7 +102,7 @@
         SELECT <include refid="outboxMessageColumns"/>
         FROM egon_outbox.egon_cola_outbox_message
         WHERE shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
           AND (message_id = #{messageId}
             OR idempotency_key = #{idempotencyKey,jdbcType=VARCHAR})
@@ -109,7 +114,7 @@
         <include refid="outboxShardBinding"/>
         SELECT <include refid="outboxMessageColumns"/>
         FROM egon_outbox.egon_cola_outbox_message
-        WHERE shard_slot = #{_outboxSlot} AND tenant_id = 0 AND deleted_at IS NULL
+        WHERE shard_slot = #{_outboxSlot}         <include refid="outboxTenantPredicate"/> AND deleted_at IS NULL
           AND message_id = #{messageId}
     </select>
 
@@ -118,7 +123,7 @@
         SELECT <include refid="outboxMessageColumns"/>
         FROM egon_outbox.egon_cola_outbox_message
         WHERE shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
           AND ((status IN ('PENDING', 'RETRY_WAIT') AND next_attempt_at &lt;= clock_timestamp())
             OR (status = 'PROCESSING' AND locked_until &lt; clock_timestamp()))
@@ -131,7 +136,7 @@
         SELECT <include refid="outboxMessageColumns"/>
         FROM egon_outbox.egon_cola_outbox_message
         WHERE shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
           AND channel IN
         <foreach collection="channels" item="channel" open="(" separator="," close=")">
@@ -148,7 +153,7 @@
         SELECT <include refid="outboxMessageColumns"/>
         FROM egon_outbox.egon_cola_outbox_message
         WHERE shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
           AND message_id IN
         <foreach collection="messageIds" item="messageId" open="(" separator="," close=")">
@@ -165,7 +170,7 @@
         SELECT <include refid="outboxMessageColumns"/>
         FROM egon_outbox.egon_cola_outbox_message
         WHERE shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
           AND message_id IN
         <foreach collection="messageIds" item="messageId" open="(" separator="," close=")">
@@ -187,7 +192,7 @@
         FROM egon_outbox.egon_cola_outbox_message
         WHERE id = #{id}
           AND shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
         FOR UPDATE NOWAIT
     </select>
@@ -207,7 +212,7 @@
           AND shard_slot = #{_outboxSlot}
           AND version = #{version}
           AND status = #{source,javaType=top.egon.cola.component.outbox.store.OutboxStatus,typeHandler=com.baomidou.mybatisplus.core.handlers.MybatisEnumTypeHandler}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
           AND ((status IN ('PENDING', 'RETRY_WAIT') AND next_attempt_at &lt;= clock_timestamp())
             OR (status = 'PROCESSING' AND locked_until &lt; clock_timestamp()))
@@ -222,7 +227,7 @@
           AND status = 'PROCESSING'
           AND locked_by = #{owner}
           AND locked_until &gt; clock_timestamp()
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
         FOR UPDATE
     </select>
@@ -246,7 +251,7 @@
           AND status = 'PROCESSING'
           AND locked_by = #{owner}
           AND locked_until &gt; clock_timestamp()
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
     </update>
 
@@ -270,7 +275,7 @@
           AND status = 'PROCESSING'
           AND locked_by = #{owner}
           AND locked_until &gt; clock_timestamp()
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
     </update>
 
@@ -293,7 +298,7 @@
           AND status = 'PROCESSING'
           AND locked_by = #{owner}
           AND locked_until &gt; clock_timestamp()
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
     </update>
 
@@ -315,7 +320,7 @@
           AND version = #{version}
           AND status = 'PROCESSING'
           AND locked_until &lt; clock_timestamp()
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
     </update>
 
@@ -323,7 +328,7 @@
         <include refid="outboxShardBinding"/>
         SELECT <include refid="outboxMessageColumns"/>
         FROM egon_outbox.egon_cola_outbox_message
-        WHERE shard_slot = #{_outboxSlot} AND tenant_id = 0 AND deleted_at IS NULL
+        WHERE shard_slot = #{_outboxSlot}         <include refid="outboxTenantPredicate"/> AND deleted_at IS NULL
           AND status = 'DEAD' AND last_error_code = 'OUTBOX_RETRY_EXHAUSTED'
           AND attempt_count &gt;= max_attempts
           AND completed_at &lt;= clock_timestamp() - (#{cooldownMillis} * interval '1 millisecond')
@@ -336,7 +341,7 @@
         SET status = 'RETRY_WAIT', attempt_count = 0, next_attempt_at = clock_timestamp(),
             completed_at = NULL, updated_at = clock_timestamp(), update_user_id = #{updateUserId},
             update_time = #{updateTime}, version = version + 1
-        WHERE shard_slot = #{_outboxSlot} AND tenant_id = 0 AND deleted_at IS NULL
+        WHERE shard_slot = #{_outboxSlot}         <include refid="outboxTenantPredicate"/> AND deleted_at IS NULL
           AND id = #{id} AND version = #{version} AND status = 'DEAD'
           AND last_error_code = 'OUTBOX_RETRY_EXHAUSTED'
           AND attempt_count &gt;= max_attempts
@@ -348,7 +353,7 @@
         SELECT <include refid="outboxMessageColumns"/>
         FROM egon_outbox.egon_cola_outbox_message
         WHERE shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
           AND status = 'SUCCEEDED'
           AND completed_at &lt; clock_timestamp() - (#{retentionMillis} * interval '1 millisecond')
@@ -360,7 +365,7 @@
         <include refid="outboxShardBinding"/>
         DELETE FROM egon_outbox.egon_cola_outbox_message
         WHERE shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
           AND status = 'SUCCEEDED'
           AND id = #{id}
@@ -373,7 +378,7 @@
         SELECT count(*)
         FROM egon_outbox.egon_cola_outbox_message
         WHERE shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
           AND status IN ('PENDING', 'PROCESSING', 'RETRY_WAIT')
     </select>
@@ -383,7 +388,7 @@
         SELECT <include refid="outboxMessageColumns"/>
         FROM egon_outbox.egon_cola_outbox_message
         WHERE shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
           AND id &gt; #{afterId}
         ORDER BY id
@@ -396,7 +401,7 @@
         FROM egon_outbox.egon_cola_outbox_message
         WHERE id = #{id}
           AND shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
     </select>
 
@@ -405,7 +410,7 @@
         SELECT <include refid="outboxMessageColumns"/>
         FROM egon_outbox.egon_cola_outbox_message
         WHERE shard_slot = #{_outboxSlot}
-          AND tenant_id = 0
+                  <include refid="outboxTenantPredicate"/>
           AND deleted_at IS NULL
           AND id IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">
@@ -417,7 +422,7 @@
     <select id="selectSafeDue" resultMap="outboxMessageResultMap" flushCache="true" useCache="false">
         <include refid="outboxShardBinding"/>
         SELECT <include refid="outboxMessageColumns"/> FROM egon_outbox.egon_cola_outbox_message
-        WHERE shard_slot = #{_outboxSlot} AND channel = #{channel} AND tenant_id = 0 AND deleted_at IS NULL
+        WHERE shard_slot = #{_outboxSlot} AND channel = #{channel}         <include refid="outboxTenantPredicate"/> AND deleted_at IS NULL
           AND status IN ('PENDING','RETRY_WAIT') AND next_attempt_at &lt;= statement_timestamp()
         ORDER BY next_attempt_at, id LIMIT #{limit} FOR UPDATE NOWAIT
     </select>
@@ -425,7 +430,7 @@
     <select id="selectSafeExpired" resultMap="outboxMessageResultMap" flushCache="true" useCache="false">
         <include refid="outboxShardBinding"/>
         SELECT <include refid="outboxMessageColumns"/> FROM egon_outbox.egon_cola_outbox_message
-        WHERE shard_slot = #{_outboxSlot} AND channel = #{channel} AND tenant_id = 0 AND deleted_at IS NULL
+        WHERE shard_slot = #{_outboxSlot} AND channel = #{channel}         <include refid="outboxTenantPredicate"/> AND deleted_at IS NULL
           AND status = 'PROCESSING' AND locked_until &lt;= statement_timestamp()
         ORDER BY locked_until, id LIMIT #{limit} FOR UPDATE NOWAIT
     </select>
@@ -433,7 +438,7 @@
     <select id="selectSafeRow" resultMap="outboxMessageResultMap" flushCache="true" useCache="false">
         <include refid="outboxShardBinding"/>
         SELECT <include refid="outboxMessageColumns"/> FROM egon_outbox.egon_cola_outbox_message
-        WHERE id = #{id} AND shard_slot = #{_outboxSlot} AND tenant_id = 0 AND deleted_at IS NULL FOR UPDATE
+        WHERE id = #{id} AND shard_slot = #{_outboxSlot}         <include refid="outboxTenantPredicate"/> AND deleted_at IS NULL FOR UPDATE
     </select>
 
     <update id="commitSafeClaim">
@@ -444,7 +449,7 @@
             updated_at = clock_timestamp(), update_time = clock_timestamp(),
             update_user_id = 'system:outbox', version = version + 1
         WHERE id = #{id} AND version = #{version} AND shard_slot = #{_outboxSlot}
-          AND status = #{source} AND tenant_id = 0 AND deleted_at IS NULL AND attempt_count &lt; max_attempts
+          AND status = #{source}         <include refid="outboxTenantPredicate"/> AND deleted_at IS NULL AND attempt_count &lt; max_attempts
           <include refid="safeDuePredicate"/>
     </update>
 
@@ -456,7 +461,7 @@
             updated_at = clock_timestamp(), update_time = clock_timestamp(),
             update_user_id = 'system:outbox', version = version + 1
         WHERE id = #{id} AND version = #{version} AND shard_slot = #{_outboxSlot}
-          AND status = #{source} AND tenant_id = 0 AND deleted_at IS NULL AND attempt_count >= max_attempts
+          AND status = #{source}         <include refid="outboxTenantPredicate"/> AND deleted_at IS NULL AND attempt_count >= max_attempts
           <include refid="safeDuePredicate"/>
     </update>
 

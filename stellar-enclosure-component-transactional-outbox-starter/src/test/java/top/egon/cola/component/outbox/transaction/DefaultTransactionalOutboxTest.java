@@ -44,6 +44,7 @@ class DefaultTransactionalOutboxTest {
 
     @BeforeEach
     void setUp() {
+        properties.setRequireActiveTransaction(true);
         when(handler.channel()).thenReturn("http");
         when(serializer.serialize(any(), any())).thenReturn(new SerializedOutboxPayload("{}", 2));
         when(idGenerator.nextId()).thenReturn("generated-id");

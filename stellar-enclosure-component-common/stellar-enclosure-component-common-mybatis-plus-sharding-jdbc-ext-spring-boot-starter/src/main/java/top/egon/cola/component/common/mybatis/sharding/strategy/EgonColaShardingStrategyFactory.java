@@ -43,7 +43,10 @@ public class EgonColaShardingStrategyFactory {
         EgonColaShardingStrategy strategy = create(type);
         if (table != null) {
             validationUtils.validate(table);
+            boolean dualKeyTenantSlot = EgonColaStandardTenantIdShardingStrategy.TYPE.equals(type)
+                    && EgonColaStandardTenantIdShardingStrategy.isDualKeyTenantAndSlot(table);
             if (!EgonColaSingleTableShardingStrategy.TYPE.equals(type) && !"TECHNICAL_GROUP".equals(type)
+                    && !dualKeyTenantSlot
                     && !"public".equals(table.schema())) {
                 throw new EgonColaMybatisPlusConfigurationException("SCHEMA_OVERRIDE_REQUIRES_SINGLE");
             }

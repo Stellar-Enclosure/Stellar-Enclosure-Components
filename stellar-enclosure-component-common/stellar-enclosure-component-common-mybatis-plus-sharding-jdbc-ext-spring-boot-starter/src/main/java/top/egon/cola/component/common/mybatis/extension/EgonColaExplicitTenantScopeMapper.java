@@ -23,4 +23,7 @@ public @interface EgonColaExplicitTenantScopeMapper {
 
     /** Fixed, explicitly qualified schema.table matching the technical model's TableName. */
     String technicalTable() default "";
+
+    /** Permits non-zero business tenant_id values while retaining explicit technical Mapper scoping. */
+    boolean allowPositiveTenant() default false;
 }

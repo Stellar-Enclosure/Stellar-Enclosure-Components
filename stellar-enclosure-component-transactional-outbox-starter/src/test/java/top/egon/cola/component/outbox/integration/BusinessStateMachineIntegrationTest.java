@@ -90,7 +90,9 @@ class BusinessStateMachineIntegrationTest extends PostgresqlOutboxTestSupport {
 
     @AfterAll
     static void closeValidator() {
-        validatorFactory.close();
+        if (validatorFactory != null) {
+            validatorFactory.close();
+        }
     }
 
     @BeforeEach

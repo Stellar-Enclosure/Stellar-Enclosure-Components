@@ -17,6 +17,7 @@ import top.egon.cola.component.outbox.serialization.SerializedOutboxPayload;
 import top.egon.cola.component.outbox.store.NewOutboxRecord;
 import top.egon.cola.component.outbox.store.OutboxStore;
 import top.egon.cola.component.outbox.validation.OutboxMessageValidator;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.TreeMap;
 
@@ -32,6 +33,7 @@ public class DefaultTransactionalOutbox implements TransactionalOutbox {
     private final OutboxAfterCommitBuffer afterCommitBuffer;
     private final OutboxMetrics metrics;
     private final TransactionalOutboxProperties properties;
+    private final TransactionTemplate independentTransactionTemplate;
 
     public DefaultTransactionalOutbox(
             OutboxMessageValidator validator,
@@ -45,6 +47,23 @@ public class DefaultTransactionalOutbox implements TransactionalOutbox {
             OutboxMetrics metrics,
             TransactionalOutboxProperties properties
     ) {
+        this(validator, serializer, idGenerator, objectMapper, transactionGuard, store,
+                handlerRegistry, afterCommitBuffer, metrics, properties, null);
+    }
+
+    public DefaultTransactionalOutbox(
+            OutboxMessageValidator validator,
+            OutboxMessageSerializer serializer,
+            OutboxIdGenerator idGenerator,
+            ObjectMapper objectMapper,
+            OutboxTransactionGuard transactionGuard,
+            OutboxStore store,
+            DeliveryHandlerRegistry handlerRegistry,
+            OutboxAfterCommitBuffer afterCommitBuffer,
+            OutboxMetrics metrics,
+            TransactionalOutboxProperties properties,
+            TransactionTemplate independentTransactionTemplate
+    ) {
         this.validator = validator;
         this.serializer = serializer;
         this.idGenerator = idGenerator;
@@ -55,17 +74,24 @@ public class DefaultTransactionalOutbox implements TransactionalOutbox {
         this.afterCommitBuffer = afterCommitBuffer;
         this.metrics = metrics;
         this.properties = properties;
+        this.independentTransactionTemplate = independentTransactionTemplate;
     }
 
     @Override
     public OutboxReceipt enqueue(OutboxMessage message) {
-        try {
-            transactionGuard.requireSelectedTransaction();
-            return enqueueInTransaction(message);
-        } catch (RuntimeException | Error failure) {
-            transactionGuard.markRollbackOnly();
-            throw failure;
+        if (properties.isRequireActiveTransaction()) {
+            try {
+                transactionGuard.requireSelectedTransaction();
+                return enqueueInTransaction(message);
+            } catch (RuntimeException | Error failure) {
+                transactionGuard.markRollbackOnly();
+                throw failure;
+            }
         }
+        if (independentTransactionTemplate != null) {
+            return independentTransactionTemplate.execute(status -> enqueueInTransaction(message));
+        }
+        return enqueueInTransaction(message);
     }
 
     private OutboxReceipt enqueueInTransaction(OutboxMessage message) {

@@ -22,6 +22,7 @@ import java.util.Map;
 public class TransactionalOutboxProperties {
 
     private boolean enabled = true;
+    private boolean requireActiveTransaction = false;
     private String nodeId;
     private final Annotation annotation = new Annotation();
     private final Storage storage = new Storage();
@@ -44,6 +45,14 @@ public class TransactionalOutboxProperties {
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public boolean isRequireActiveTransaction() {
+        return requireActiveTransaction;
+    }
+
+    public void setRequireActiveTransaction(boolean requireActiveTransaction) {
+        this.requireActiveTransaction = requireActiveTransaction;
     }
 
     public String getNodeId() {
