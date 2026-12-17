@@ -8,6 +8,9 @@ import lombok.experimental.Accessors;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * 中文说明：{@code YuhengLlmClientProperties} 绑定统一玉衡 LLM 网关客户端配置。
  * English summary: {@code YuhengLlmClientProperties} binds the unified Yuheng LLM gateway client configuration.
@@ -32,4 +35,20 @@ public class YuhengLlmClientProperties {
     private String cacheControl;
 
     private String apiKey;
+
+    /**
+     * 可选的模型白名单；非空时严格拒绝白名单之外的模型调用（如仅允许 gpt-6-luna）。
+     */
+    private List<String> allowedModels = new ArrayList<>();
+
+    /**
+     * OpenAI 兼容 Chat Completions 是否使用 {@code max_completion_tokens}（新一代推理/GPT-6 模型必填）。
+     */
+    private boolean useMaxCompletionTokens = true;
+
+    /**
+     * 当请求携带 {@code tools} 函数声明时附带的 {@code reasoning_effort} 值（gpt-6-luna 在 /v1/chat/completions
+     * 下启用 function tools 要求为 {@code none}）；留空时不附带该字段。
+     */
+    private String toolCallReasoningEffort = "none";
 }

@@ -9,6 +9,8 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -16,6 +18,9 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
 import reactor.core.publisher.Flux;
@@ -26,11 +31,15 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * 中文说明：{@code YuhengSpringAiChatModel} 将 Spring AI {@link ChatModel} 统一适配至玉衡大模型网关 {@code /v1/chat/completions}。
- * English summary: {@code YuhengSpringAiChatModel} adapts Spring AI {@link ChatModel} to the Yuheng LLM Gateway {@code /v1/chat/completions}.
+ * 中文说明：{@code YuhengSpringAiChatModel} 将 Spring AI {@link ChatModel} 统一适配至玉衡大模型网关 {@code /v1/chat/completions}，
+ * 完整支持函数工具声明、多轮工具调用消息回放、SSE 流式工具增量聚合以及模型白名单约束。
+ * English summary: {@code YuhengSpringAiChatModel} adapts Spring AI {@link ChatModel} to the Yuheng LLM Gateway
+ * {@code /v1/chat/completions} with full tool calling, streaming tool-call aggregation, and model allowlist enforcement.
  */
 @Slf4j
 public class YuhengSpringAiChatModel implements ChatModel {
@@ -79,6 +88,7 @@ public class YuhengSpringAiChatModel implements ChatModel {
                                         "Yuheng LLM stream failed status=" + res.getStatusCode().value()));
                                 return null;
                             }
+                            StreamToolAccumulator toolAccumulator = new StreamToolAccumulator();
                             try (InputStream is = res.getBody();
                                  BufferedReader reader = new BufferedReader(
                                          new InputStreamReader(is, StandardCharsets.UTF_8))) {
@@ -91,10 +101,14 @@ public class YuhengSpringAiChatModel implements ChatModel {
                                     if (data.isEmpty() || "[DONE]".equals(data)) {
                                         continue;
                                     }
-                                    ChatResponse chunk = parseStreamChunk(data);
+                                    ChatResponse chunk = parseStreamChunk(data, toolAccumulator);
                                     if (chunk != null) {
                                         sink.next(chunk);
                                     }
+                                }
+                                ChatResponse flushedTools = toolAccumulator.flushIfPending();
+                                if (flushedTools != null) {
+                                    sink.next(flushedTools);
                                 }
                                 sink.complete();
                             }
@@ -116,28 +130,126 @@ public class YuhengSpringAiChatModel implements ChatModel {
     private ObjectNode buildRequestBody(Prompt prompt, boolean stream) {
         ObjectNode root = objectMapper.createObjectNode();
         String model = prompt.getOptions() != null && StringUtils.isNotBlank(prompt.getOptions().getModel())
-                ? prompt.getOptions().getModel()
-                : properties.getDefaultModel();
+                ? prompt.getOptions().getModel().trim()
+                : StringUtils.trimToNull(properties.getDefaultModel());
+        enforceAllowedModel(model);
         root.put("model", model);
         root.put("stream", stream);
         if (stream) {
             root.putObject("stream_options").put("include_usage", true);
         }
+        boolean hasTools = false;
         if (prompt.getOptions() != null) {
             if (prompt.getOptions().getTemperature() != null) {
                 root.put("temperature", prompt.getOptions().getTemperature());
             }
+            if (prompt.getOptions().getTopP() != null) {
+                root.put("top_p", prompt.getOptions().getTopP());
+            }
             if (prompt.getOptions().getMaxTokens() != null) {
-                root.put("max_tokens", prompt.getOptions().getMaxTokens());
+                String budgetField = properties.isUseMaxCompletionTokens() ? "max_completion_tokens" : "max_tokens";
+                root.put(budgetField, prompt.getOptions().getMaxTokens());
+            }
+            if (prompt.getOptions() instanceof ToolCallingChatOptions toolOptions
+                    && toolOptions.getToolCallbacks() != null && !toolOptions.getToolCallbacks().isEmpty()) {
+                ArrayNode toolsArray = root.putArray("tools");
+                for (ToolCallback callback : toolOptions.getToolCallbacks()) {
+                    if (callback == null || callback.getToolDefinition() == null) {
+                        continue;
+                    }
+                    ToolDefinition def = callback.getToolDefinition();
+                    ObjectNode toolNode = toolsArray.addObject();
+                    toolNode.put("type", "function");
+                    ObjectNode fnNode = toolNode.putObject("function");
+                    fnNode.put("name", def.name());
+                    if (StringUtils.isNotBlank(def.description())) {
+                        fnNode.put("description", def.description());
+                    }
+                    fnNode.set("parameters", parseSchema(def.inputSchema()));
+                    hasTools = true;
+                }
+                if (hasTools) {
+                    root.put("tool_choice", "auto");
+                    String reasoningEffort = StringUtils.trimToNull(properties.getToolCallReasoningEffort());
+                    if (reasoningEffort != null) {
+                        root.put("reasoning_effort", reasoningEffort);
+                    }
+                }
             }
         }
         ArrayNode messages = root.putArray("messages");
         for (Message msg : prompt.getInstructions()) {
-            ObjectNode node = messages.addObject();
-            node.put("role", mapRole(msg.getMessageType()));
-            node.put("content", msg.getText() == null ? "" : msg.getText());
+            appendMessage(messages, msg);
         }
         return root;
+    }
+
+    private void enforceAllowedModel(String model) {
+        if (StringUtils.isBlank(model)) {
+            throw new IllegalArgumentException("Yuheng LLM model must not be blank");
+        }
+        List<String> allowlist = properties.getAllowedModels();
+        if (allowlist != null && !allowlist.isEmpty()) {
+            boolean allowed = allowlist.stream()
+                    .filter(StringUtils::isNotBlank)
+                    .map(String::trim)
+                    .anyMatch(model::equals);
+            if (!allowed) {
+                throw new IllegalArgumentException("Model is not permitted by allowedModels policy: " + model);
+            }
+        }
+    }
+
+    private JsonNode parseSchema(String inputSchema) {
+        if (StringUtils.isBlank(inputSchema)) {
+            ObjectNode empty = objectMapper.createObjectNode();
+            empty.put("type", "object");
+            empty.putObject("properties");
+            return empty;
+        }
+        try {
+            JsonNode parsed = objectMapper.readTree(inputSchema);
+            return parsed != null && parsed.isObject() ? parsed : objectMapper.createObjectNode().put("type", "object");
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("Invalid tool input schema JSON", ex);
+        }
+    }
+
+    private void appendMessage(ArrayNode messages, Message msg) {
+        if (msg instanceof ToolResponseMessage toolResponse) {
+            for (ToolResponseMessage.ToolResponse response : toolResponse.getResponses()) {
+                ObjectNode node = messages.addObject();
+                node.put("role", "tool");
+                node.put("tool_call_id", response.id());
+                if (StringUtils.isNotBlank(response.name())) {
+                    node.put("name", response.name());
+                }
+                node.put("content", response.responseData() == null ? "" : response.responseData());
+            }
+            return;
+        }
+        if (msg instanceof AssistantMessage assistant && assistant.hasToolCalls()) {
+            ObjectNode node = messages.addObject();
+            node.put("role", "assistant");
+            if (StringUtils.isNotBlank(assistant.getText())) {
+                node.put("content", assistant.getText());
+            } else {
+                node.putNull("content");
+            }
+            ArrayNode calls = node.putArray("tool_calls");
+            for (AssistantMessage.ToolCall call : assistant.getToolCalls()) {
+                ObjectNode callNode = calls.addObject();
+                callNode.put("id", call.id());
+                callNode.put("type", StringUtils.defaultIfBlank(call.type(), "function"));
+                ObjectNode fn = callNode.putObject("function");
+                fn.put("name", call.name());
+                fn.put("arguments", call.arguments() == null ? "{}" : call.arguments());
+            }
+            return;
+        }
+        ObjectNode node = messages.addObject();
+        node.put("role", mapRole(msg.getMessageType()));
+        node.put("content", msg.getText() == null ? "" : msg.getText());
     }
 
     private ChatResponse parseUnaryResponse(String raw) {
@@ -145,8 +257,17 @@ public class YuhengSpringAiChatModel implements ChatModel {
             JsonNode root = objectMapper.readTree(raw);
             List<Generation> generations = new ArrayList<>();
             for (JsonNode choice : root.path("choices")) {
-                String text = choice.path("message").path("content").asText("");
-                generations.add(new Generation(new AssistantMessage(text)));
+                JsonNode messageNode = choice.path("message");
+                String text = messageNode.path("content").isNull() ? "" : messageNode.path("content").asText("");
+                List<AssistantMessage.ToolCall> toolCalls = parseUnaryToolCalls(messageNode.path("tool_calls"));
+                AssistantMessage assistant = toolCalls.isEmpty()
+                        ? new AssistantMessage(text)
+                        : AssistantMessage.builder().content(text).toolCalls(toolCalls).build();
+                String finishReason = choice.path("finish_reason").asText(null);
+                ChatGenerationMetadata genMeta = StringUtils.isNotBlank(finishReason)
+                        ? ChatGenerationMetadata.builder().finishReason(finishReason).build()
+                        : ChatGenerationMetadata.NULL;
+                generations.add(new Generation(assistant, genMeta));
             }
             ChatResponseMetadata metadata = buildMetadata(root);
             return new ChatResponse(generations, metadata);
@@ -155,17 +276,69 @@ public class YuhengSpringAiChatModel implements ChatModel {
         }
     }
 
-    private ChatResponse parseStreamChunk(String data) {
+    private List<AssistantMessage.ToolCall> parseUnaryToolCalls(JsonNode toolCallsNode) {
+        if (toolCallsNode == null || !toolCallsNode.isArray() || toolCallsNode.isEmpty()) {
+            return List.of();
+        }
+        List<AssistantMessage.ToolCall> result = new ArrayList<>(toolCallsNode.size());
+        for (JsonNode item : toolCallsNode) {
+            String id = item.path("id").asText("");
+            String type = item.path("type").asText("function");
+            JsonNode fn = item.path("function");
+            String name = fn.path("name").asText("");
+            String arguments = fn.path("arguments").asText("{}");
+            result.add(new AssistantMessage.ToolCall(id, type, name, arguments));
+        }
+        return result;
+    }
+
+    private ChatResponse parseStreamChunk(String data, StreamToolAccumulator toolAccumulator) {
         try {
             JsonNode root = objectMapper.readTree(data);
+            ChatResponseMetadata metadata = buildMetadata(root);
+            toolAccumulator.updateMetadata(metadata);
+
             List<Generation> generations = new ArrayList<>();
+            boolean finished = false;
+            String finishReason = null;
+
             for (JsonNode choice : root.path("choices")) {
                 JsonNode delta = choice.path("delta");
                 if (delta.has("content") && !delta.get("content").isNull()) {
-                    generations.add(new Generation(new AssistantMessage(delta.get("content").asText())));
+                    String content = delta.get("content").asText();
+                    if (!content.isEmpty()) {
+                        generations.add(new Generation(new AssistantMessage(content)));
+                    }
+                }
+                JsonNode deltaTools = delta.get("tool_calls");
+                if (deltaTools != null && deltaTools.isArray()) {
+                    toolAccumulator.accept(deltaTools);
+                }
+                JsonNode finishNode = choice.get("finish_reason");
+                if (finishNode != null && !finishNode.isNull() && !finishNode.asText().isBlank()) {
+                    finished = true;
+                    finishReason = finishNode.asText();
                 }
             }
-            ChatResponseMetadata metadata = buildMetadata(root);
+
+            if (finished && toolAccumulator.hasPending()) {
+                List<AssistantMessage.ToolCall> assembled = toolAccumulator.drain();
+                ChatGenerationMetadata genMeta = StringUtils.isNotBlank(finishReason)
+                        ? ChatGenerationMetadata.builder().finishReason(finishReason).build()
+                        : ChatGenerationMetadata.NULL;
+                generations.add(new Generation(
+                        AssistantMessage.builder().content("").toolCalls(assembled).build(),
+                        genMeta
+                ));
+            } else if (finished && generations.isEmpty() && StringUtils.isNotBlank(finishReason)) {
+                ChatGenerationMetadata genMeta = ChatGenerationMetadata.builder().finishReason(finishReason).build();
+                generations.add(new Generation(new AssistantMessage(""), genMeta));
+            }
+
+            boolean hasUsage = root.has("usage") && root.get("usage").isObject();
+            if (generations.isEmpty() && !hasUsage) {
+                return null;
+            }
             return new ChatResponse(generations, metadata);
         } catch (Exception ex) {
             log.warn("Failed to parse Yuheng LLM SSE chunk errorType={}", ex.getClass().getSimpleName());
@@ -197,5 +370,73 @@ public class YuhengSpringAiChatModel implements ChatModel {
             case TOOL -> "tool";
             default -> "user";
         };
+    }
+
+    private static final class StreamToolAccumulator {
+        private final Map<Integer, ToolBuilder> builders = new LinkedHashMap<>();
+        private ChatResponseMetadata lastMetadata = ChatResponseMetadata.builder().build();
+
+        void updateMetadata(ChatResponseMetadata metadata) {
+            if (metadata != null) {
+                this.lastMetadata = metadata;
+            }
+        }
+
+        void accept(JsonNode deltaTools) {
+            for (JsonNode item : deltaTools) {
+                int index = item.path("index").asInt(builders.size());
+                ToolBuilder builder = builders.computeIfAbsent(index, ignored -> new ToolBuilder());
+                if (item.hasNonNull("id")) {
+                    builder.id = item.get("id").asText();
+                }
+                if (item.hasNonNull("type")) {
+                    builder.type = item.get("type").asText();
+                }
+                JsonNode fn = item.get("function");
+                if (fn != null && fn.isObject()) {
+                    if (fn.hasNonNull("name")) {
+                        builder.name.append(fn.get("name").asText());
+                    }
+                    if (fn.hasNonNull("arguments")) {
+                        builder.arguments.append(fn.get("arguments").asText());
+                    }
+                }
+            }
+        }
+
+        boolean hasPending() {
+            return !builders.isEmpty();
+        }
+
+        List<AssistantMessage.ToolCall> drain() {
+            List<AssistantMessage.ToolCall> result = new ArrayList<>(builders.size());
+            for (ToolBuilder builder : builders.values()) {
+                result.add(new AssistantMessage.ToolCall(
+                        StringUtils.defaultString(builder.id),
+                        StringUtils.defaultIfBlank(builder.type, "function"),
+                        builder.name.toString(),
+                        builder.arguments.isEmpty() ? "{}" : builder.arguments.toString()
+                ));
+            }
+            builders.clear();
+            return result;
+        }
+
+        ChatResponse flushIfPending() {
+            if (!hasPending()) {
+                return null;
+            }
+            return new ChatResponse(
+                    List.of(new Generation(AssistantMessage.builder().content("").toolCalls(drain()).build())),
+                    lastMetadata
+            );
+        }
+
+        private static final class ToolBuilder {
+            String id = "";
+            String type = "function";
+            final StringBuilder name = new StringBuilder();
+            final StringBuilder arguments = new StringBuilder();
+        }
     }
 }
