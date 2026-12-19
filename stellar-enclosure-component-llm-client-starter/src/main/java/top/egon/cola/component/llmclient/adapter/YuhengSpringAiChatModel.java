@@ -18,6 +18,8 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.content.Media;
+import org.springframework.ai.content.MediaContent;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
@@ -29,10 +31,14 @@ import top.egon.cola.component.llmclient.properties.YuhengLlmClientProperties;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -249,7 +255,103 @@ public class YuhengSpringAiChatModel implements ChatModel {
         }
         ObjectNode node = messages.addObject();
         node.put("role", mapRole(msg.getMessageType()));
+        if (msg instanceof MediaContent mediaContent
+                && mediaContent.getMedia() != null
+                && !mediaContent.getMedia().isEmpty()) {
+            ArrayNode parts = node.putArray("content");
+            if (StringUtils.isNotBlank(msg.getText())) {
+                ObjectNode textPart = parts.addObject();
+                textPart.put("type", "text");
+                textPart.put("text", msg.getText());
+            }
+            for (Media media : mediaContent.getMedia()) {
+                if (media != null) {
+                    appendMediaPart(parts, media);
+                }
+            }
+            return;
+        }
         node.put("content", msg.getText() == null ? "" : msg.getText());
+    }
+
+    private void appendMediaPart(ArrayNode parts, Media media) {
+        String rawMime = media.getMimeType() != null
+                ? media.getMimeType().toString().trim().toLowerCase(Locale.ROOT)
+                : "application/octet-stream";
+        int semi = rawMime.indexOf(';');
+        String baseMime = (semi > 0 ? rawMime.substring(0, semi).trim() : rawMime);
+        if (baseMime.isEmpty()) {
+            baseMime = "application/octet-stream";
+        }
+        Object rawData = media.getData();
+        String directUrl = extractDirectMediaUrl(rawData);
+
+        if (baseMime.startsWith("image/")) {
+            ObjectNode part = parts.addObject();
+            part.put("type", "image_url");
+            ObjectNode imageUrl = part.putObject("image_url");
+            if (directUrl != null) {
+                imageUrl.put("url", directUrl);
+            } else {
+                byte[] bytes = media.getDataAsByteArray();
+                String b64 = Base64.getEncoder().encodeToString(bytes == null ? new byte[0] : bytes);
+                imageUrl.put("url", "data:" + baseMime + ";base64," + b64);
+            }
+            return;
+        }
+
+        if (baseMime.startsWith("audio/")) {
+            byte[] bytes = media.getDataAsByteArray();
+            String b64 = Base64.getEncoder().encodeToString(bytes == null ? new byte[0] : bytes);
+            ObjectNode part = parts.addObject();
+            part.put("type", "input_audio");
+            ObjectNode inputAudio = part.putObject("input_audio");
+            inputAudio.put("data", b64);
+            inputAudio.put("format", normalizeAudioFormat(baseMime));
+            return;
+        }
+
+        ObjectNode part = parts.addObject();
+        part.put("type", "file");
+        ObjectNode fileNode = part.putObject("file");
+        fileNode.put("filename", StringUtils.defaultIfBlank(media.getName(), "attachment"));
+        if (directUrl != null && directUrl.startsWith("data:")) {
+            fileNode.put("file_data", directUrl);
+        } else {
+            byte[] bytes = media.getDataAsByteArray();
+            String b64 = Base64.getEncoder().encodeToString(bytes == null ? new byte[0] : bytes);
+            fileNode.put("file_data", "data:" + baseMime + ";base64," + b64);
+        }
+    }
+
+    private static String extractDirectMediaUrl(Object rawData) {
+        if (rawData instanceof URI uri) {
+            return uri.toString();
+        }
+        if (rawData instanceof URL url) {
+            return url.toString();
+        }
+        if (rawData instanceof String str) {
+            String trimmed = str.trim();
+            if (trimmed.startsWith("https://") || trimmed.startsWith("http://") || trimmed.startsWith("data:")) {
+                return trimmed;
+            }
+        }
+        return null;
+    }
+
+    private static String normalizeAudioFormat(String baseMime) {
+        String subtype = baseMime.substring("audio/".length()).trim();
+        return switch (subtype) {
+            case "mpeg", "mp3", "x-mp3" -> "mp3";
+            case "wav", "x-wav", "wave", "vnd.wave" -> "wav";
+            case "webm" -> "webm";
+            case "ogg", "opus" -> "ogg";
+            case "mp4", "m4a", "x-m4a", "mp4a-latm" -> "m4a";
+            case "aac", "x-aac" -> "aac";
+            case "flac", "x-flac" -> "flac";
+            default -> subtype.isEmpty() ? "wav" : subtype;
+        };
     }
 
     private ChatResponse parseUnaryResponse(String raw) {

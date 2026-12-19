@@ -12,7 +12,7 @@
     </parent>
 
     <artifactId>stellar-enclosure-component-agent-flow-starter</artifactId>
-    <version>0.0.2-SNAPSHOT</version>
+    <version>0.0.3</version>
     <packaging>jar</packaging>
     <name>stellar-enclosure-component-agent-flow-starter</name>
     <description>Spring Boot starter for configuration-driven Google ADK agent flows.</description>

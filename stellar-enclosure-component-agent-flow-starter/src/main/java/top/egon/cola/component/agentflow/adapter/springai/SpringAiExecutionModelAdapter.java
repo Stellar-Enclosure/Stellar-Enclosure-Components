@@ -16,6 +16,7 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.MessageAggregator;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.content.Media;
 import org.springframework.ai.content.MediaContent;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
@@ -133,8 +134,9 @@ public class SpringAiExecutionModelAdapter {
     }
 
     private static List<?> messageValue(Message message) {
-        // The governed provider request accepts the textual ADK projection and exact declared tool exchanges.
-        if (message instanceof MediaContent media && !media.getMedia().isEmpty()) throw failure("MODEL_MEDIA_UNSUPPORTED");
+        List<?> mediaMessages = (message instanceof MediaContent media && media.getMedia() != null && !media.getMedia().isEmpty())
+                ? media.getMedia().stream().filter(Objects::nonNull).map(SpringAiExecutionModelAdapter::mediaDescriptor).toList()
+                : List.of();
         List<?> toolMessages = switch (message) {
             case AssistantMessage assistant -> assistant.getToolCalls().stream().map(call ->
                     Arrays.asList(call.id(), call.type(), call.name(), call.arguments())).toList();
@@ -142,7 +144,33 @@ public class SpringAiExecutionModelAdapter {
                     Arrays.asList(reply.id(), reply.name(), reply.responseData())).toList();
             default -> List.of();
         };
-        return Arrays.asList(message.getMessageType().name(), message.getText(), toolMessages);
+        return mediaMessages.isEmpty()
+                ? Arrays.asList(message.getMessageType().name(), message.getText(), toolMessages)
+                : Arrays.asList(message.getMessageType().name(), message.getText(), toolMessages, mediaMessages);
+    }
+
+    private static List<String> mediaDescriptor(Media media) {
+        String mime = media.getMimeType() == null ? "application/octet-stream" : media.getMimeType().toString();
+        String name = media.getName() == null ? "" : media.getName();
+        Object raw = media.getData();
+        String dataDigest;
+        if (raw instanceof java.net.URI uri) {
+            dataDigest = "uri:" + uri;
+        } else if (raw instanceof java.net.URL url) {
+            dataDigest = "url:" + url;
+        } else {
+            byte[] bytes = media.getDataAsByteArray();
+            dataDigest = "sha256:" + sha256Hex(bytes == null ? new byte[0] : bytes);
+        }
+        return Arrays.asList(mime, name, dataDigest);
+    }
+
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw failure("MODEL_DIGEST_UNAVAILABLE");
+        }
     }
 
     private static String digest(String domain, Object value) {

@@ -12,6 +12,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.content.Media;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
@@ -19,11 +20,16 @@ import org.springframework.ai.tool.definition.DefaultToolDefinition;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.util.MimeType;
+import org.springframework.util.MimeTypeUtils;
 import top.egon.cola.component.llmclient.autoconfigure.YuhengLlmClientAutoConfiguration;
 
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -239,6 +245,95 @@ class YuhengLlmClientAutoConfigurationTest {
                 assertThat(streamedCalls.getFirst().id()).isEqualTo("call_rag_1");
                 assertThat(streamedCalls.getFirst().name()).isEqualTo("yaoguang_knowledge_search");
                 assertThat(streamedCalls.getFirst().arguments()).isEqualTo("{\"query\":\"bge-m3\"}");
+            });
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    @DisplayName("支持多模态 UserMessage 序列化为 image_url（字节 Base64 / URI）、input_audio（语音格式归一化）与 file 部分")
+    void supportsMultimodalImageAudioAndFileParts() throws Exception {
+        AtomicReference<String> lastRequestBody = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            lastRequestBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] bytes = """
+                    {
+                      "id": "chatcmpl-mm1",
+                      "model": "gemini-3-8-flash",
+                      "choices": [
+                        {
+                          "index": 0,
+                          "message": {"role": "assistant", "content": "Multimodal parsed"},
+                          "finish_reason": "stop"
+                        }
+                      ],
+                      "usage": {"prompt_tokens": 80, "completion_tokens": 5, "total_tokens": 85}
+                    }
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        server.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            runner.withPropertyValues(
+                    "egon.cola.component.llm-client.enabled=true",
+                    "egon.cola.component.llm-client.base-url=" + baseUrl,
+                    "egon.cola.component.llm-client.default-model=gemini-3-8-flash",
+                    "egon.cola.component.llm-client.allowed-models[0]=gemini-3-8-flash"
+            ).run(context -> {
+                ChatModel chat = context.getBean(ChatModel.class);
+                byte[] pngBytes = new byte[]{(byte) 0x89, 0x50, 0x4e, 0x47};
+                byte[] audioBytes = new byte[]{0x1a, 0x45, (byte) 0xdf, (byte) 0xa3};
+                byte[] pdfBytes = "%PDF-1.7".getBytes(StandardCharsets.UTF_8);
+
+                Media inlineImage = new Media(MimeTypeUtils.IMAGE_PNG, new ByteArrayResource(pngBytes));
+                Media uriImage = new Media(MimeTypeUtils.IMAGE_JPEG, URI.create("https://s3.svc.internal.egon.top/business-files/demo.jpg"));
+                Media audioWebm = new Media(MimeType.valueOf("audio/webm;codecs=opus"), new ByteArrayResource(audioBytes));
+                Media pdfDoc = Media.builder()
+                        .mimeType(MimeType.valueOf("application/pdf"))
+                        .name("spec.pdf")
+                        .data(new ByteArrayResource(pdfBytes))
+                        .build();
+
+                UserMessage userMsg = UserMessage.builder()
+                        .text("请分析图片、录音与 PDF")
+                        .media(List.of(inlineImage, uriImage, audioWebm, pdfDoc))
+                        .build();
+
+                String reply = chat.call(new Prompt(List.of(userMsg))).getResult().getOutput().getText();
+                assertThat(reply).isEqualTo("Multimodal parsed");
+
+                JsonNode sent = JSON.readTree(lastRequestBody.get());
+                JsonNode parts = sent.path("messages").get(0).path("content");
+                assertThat(parts.isArray()).isTrue();
+                assertThat(parts).hasSize(5);
+
+                assertThat(parts.get(0).path("type").asText()).isEqualTo("text");
+                assertThat(parts.get(0).path("text").asText()).isEqualTo("请分析图片、录音与 PDF");
+
+                assertThat(parts.get(1).path("type").asText()).isEqualTo("image_url");
+                assertThat(parts.get(1).path("image_url").path("url").asText())
+                        .isEqualTo("data:image/png;base64," + Base64.getEncoder().encodeToString(pngBytes));
+
+                assertThat(parts.get(2).path("type").asText()).isEqualTo("image_url");
+                assertThat(parts.get(2).path("image_url").path("url").asText())
+                        .isEqualTo("https://s3.svc.internal.egon.top/business-files/demo.jpg");
+
+                assertThat(parts.get(3).path("type").asText()).isEqualTo("input_audio");
+                assertThat(parts.get(3).path("input_audio").path("format").asText()).isEqualTo("webm");
+                assertThat(parts.get(3).path("input_audio").path("data").asText())
+                        .isEqualTo(Base64.getEncoder().encodeToString(audioBytes));
+
+                assertThat(parts.get(4).path("type").asText()).isEqualTo("file");
+                assertThat(parts.get(4).path("file").path("filename").asText()).isEqualTo("spec.pdf");
+                assertThat(parts.get(4).path("file").path("file_data").asText())
+                        .isEqualTo("data:application/pdf;base64," + Base64.getEncoder().encodeToString(pdfBytes));
             });
         } finally {
             server.stop(0);

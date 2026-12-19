@@ -12,7 +12,7 @@
     </parent>
 
     <artifactId>stellar-enclosure-component-llm-client-starter</artifactId>
-    <version>0.0.1-SNAPSHOT</version>
+    <version>0.0.2</version>
     <packaging>jar</packaging>
     <name>stellar-enclosure-component-llm-client-starter</name>
     <description>Unified Spring AI ChatModel and EmbeddingModel starter backed by Yuheng LLM Gateway.</description>
