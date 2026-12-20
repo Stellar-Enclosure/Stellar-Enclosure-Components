@@ -12,6 +12,17 @@
 
 知识库在引擎之外需要的一切——知识库与文档表、增删改查接口、上传、异步摄取、权限——都属于引入组件的业务应用。
 
+## 0.0.2 组合式检索与问答
+
+沿用 0.0.1 BOM 时须在消费方显式指定本模块 0.0.2。原有单集合 VectorStore 接口与自动装配开关保持原状。宿主可直接使用以下纯 Java 接口，无需启动默认 VectorStore 或注册第二条模型调用路径。
+
+- MultimodalDocumentParser 使用宿主已有的 PDF 和 Tika reader 依赖解析文档、表格和图片。SmartFormatChunker 保留页码、章节、资产编号和哈希。KnowledgeLexicalTokenizer 接受宿主提供的中文词典。
+- RagEmbeddingBatch.embed 在指定模型、向量空间和维度中调用宿主的批量嵌入函数，校验数量、维度、有限值及非零向量。由宿主进行版本激活和事务管理。
+- RagSearchService.retrieve 为向量和词法通道传递同一个可信授权范围。若数据库在单次分片查询中已返回授权候选，直接调用 search。每项 key 必须包含租户、库及文档修订等区分来源的事实。跨模型检索要传 embeddingSpace 函数，以空间内名次融合。
+- HYBRID 保留向量分、词法分、原始加权 RRF 分。按两路排名第一与精确匹配加分的上界归一化，不代表概率。minScore 作用于最终排序，精排器须提供至少 topK 个有效且不重复的索引，候选不足时返回全部。精排不可用可由适配器返回空列表，整批保留原排序并报告降级。授权与其他未分类异常向上抛出。
+- RagAnswerService.answer 在扩充上下文前、生成后复验每个来源，空证据跳过生成。引用从 1 编号，citedIndices 返回从 0 开始的列表下标。生成缺少引用或越界时采用宿主认可的原文摘录。编号校验仅验证来源归属，内容忠实度需另行评测。
+- Agent 决策、预算和工具编排由宿主的 Agent Flow 负责。本组件不记录文档、正文或访问凭据。
+
 ## 版本矩阵
 
 | 组件 | 版本 |
@@ -22,7 +33,7 @@
 
 ## 依赖方式
 
-引入 Components BOM 后无版本引入本 Starter：
+依赖示例
 
 ```xml
 <dependencyManagement>
@@ -40,6 +51,7 @@
 <dependency>
     <groupId>top.egon</groupId>
     <artifactId>stellar-enclosure-component-rag-starter</artifactId>
+    <version>0.0.2</version>
 </dependency>
 ```
 
@@ -156,5 +168,5 @@ List<RagRetrievedChunkBO> chunks = retrievalService.retrieve(new RagRetrievalQue
 ## 升级与验证门禁
 
 枚举只增不改；SPI 接口只增默认方法；配置键只增可选键。
-`./mvnw -B -ntp -pl stellar-enclosure-components/stellar-enclosure-component-rag-starter -am verify` 运行全部离线
+`./mvnw -B -ntp -pl stellar-enclosure-component-rag-starter -am verify` 运行全部离线
 测试，不需要任何凭据或外部服务。

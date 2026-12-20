@@ -12,15 +12,28 @@
     </parent>
 
     <artifactId>stellar-enclosure-component-rag-starter</artifactId>
+    <version>0.0.2</version>
     <packaging>jar</packaging>
     <name>stellar-enclosure-component-rag-starter</name>
     <description>Spring Boot starter for host-wired RAG engine mechanics.</description>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>top.egon</groupId>
+                <artifactId>stellar-enclosure-components-bom</artifactId>
+                <version>${project.parent.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
             <groupId>top.egon</groupId>
             <artifactId>stellar-enclosure-component-common-core</artifactId>
-            <version>${project.version}</version>
+            <version>${project.parent.version}</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

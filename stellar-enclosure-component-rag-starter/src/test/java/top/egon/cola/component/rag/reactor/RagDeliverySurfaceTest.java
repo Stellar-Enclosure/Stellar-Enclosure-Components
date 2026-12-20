@@ -31,6 +31,7 @@ class RagDeliverySurfaceTest {
             "stellar-enclosure-component-rpc",
             "stellar-enclosure-component-rule-engine-starter",
             "stellar-enclosure-component-agent-flow-starter",
+            "stellar-enclosure-component-llm-client-starter",
             "stellar-enclosure-component-access-guard-starter",
             "stellar-enclosure-component-method-extension",
             "stellar-enclosure-component-transactional-outbox-starter",

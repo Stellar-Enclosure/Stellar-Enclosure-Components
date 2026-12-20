@@ -15,6 +15,17 @@ the component resolves them by name.
 Everything a knowledge base needs beyond the engine — knowledge base and document tables, CRUD APIs,
 upload, asynchronous ingestion, permissions — belongs to the consuming application.
 
+## Composable retrieval and answering in 0.0.2
+
+Pin this module to 0.0.2 when using the 0.0.1 BOM. The existing single-collection VectorStore API and its opt-in auto-configuration stay compatible. The following Java APIs also work without that auto-configuration.
+
+- MultimodalDocumentParser requires both optional PDF and Tika reader dependencies. SmartFormatChunker retains headings, pages, asset identifiers and content hashes. Supply domain terms through KnowledgeLexicalTokenizer.
+- RagEmbeddingBatch validates batches for one model, space and dimension count. The host publishes revisions and owns transactions.
+- RagSearchService.retrieve supplies one authorized scope to both retrievers. Hosts that already fetched permission-filtered candidates can call search directly. Include tenant, collection, revision and chunk in each key. Pass an embeddingSpace function for independent per-space vector ranks.
+- HYBRID exposes raw reciprocal rank fusion and a final score normalized by the best possible combined score with the exact-match bonus. This score is not a probability. The final cutoff follows reranking. An empty or invalid rerank response preserves the whole preceding order with a degradation report. Authorization and other unclassified exceptions propagate.
+- RagAnswerService.answer checks sources before context expansion and after generation. Empty inputs skip generation. Invalid or missing numbered references trigger a host-provided extract. Numbering starts at one, while citedIndices returns zero-based positions. This validates provenance, not semantic entailment.
+- The host uses Agent Flow for tool decisions and budgets. The starter keeps no credentials or application state.
+
 ## Version Matrix
 
 | Component | Version |
@@ -25,7 +36,7 @@ upload, asynchronous ingestion, permissions — belongs to the consuming applica
 
 ## Adding It
 
-Import the Components BOM and depend on the starter without a version:
+Import the Components BOM and pin the starter release.
 
 ```xml
 <dependencyManagement>
@@ -43,6 +54,7 @@ Import the Components BOM and depend on the starter without a version:
 <dependency>
     <groupId>top.egon</groupId>
     <artifactId>stellar-enclosure-component-rag-starter</artifactId>
+    <version>0.0.2</version>
 </dependency>
 ```
 
@@ -174,5 +186,5 @@ chunk text, vectors, query text and credentials never reach the log. Metrics tag
 
 Enumerations only gain values; SPI interfaces only gain default methods; configuration keys only gain
 optional keys.
-`./mvnw -B -ntp -pl stellar-enclosure-components/stellar-enclosure-component-rag-starter -am verify` runs the whole
+`./mvnw -B -ntp -pl stellar-enclosure-component-rag-starter -am verify` runs the whole
 offline suite, which needs no credentials and no external service.
