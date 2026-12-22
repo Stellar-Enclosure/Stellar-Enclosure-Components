@@ -159,7 +159,7 @@ class EgonColaTechnicalTenantModelValidationTest {
         try (var ignored = MDC.putCloseable(EgonColaTenantIdProvider.DEFAULT_MDC_KEY, "0")) {
             EgonColaTechnicalTenantScope.execute(TechnicalFixtureMapper.class, () -> {
                 assertScopeRequired(parameterInvocation(null, SqlCommandType.INSERT, technicalModel()));
-                assertScopeRequired(resultInvocation(null, List.of(technicalModel())));
+                assertScopeRequired(resultInvocation((Class<?>) null, List.of(technicalModel())));
                 return null;
             });
         }
@@ -253,6 +253,62 @@ class EgonColaTechnicalTenantModelValidationTest {
     }
 
     @Test
+    void declaredWorkerReadAcceptsBusinessTenantRowsAndStillValidatesThem() {
+        TechnicalFixtureModel first = technicalModel();
+        first.setTenantId(91L);
+        TechnicalFixtureModel second = technicalModel();
+        second.setTenantId(92L);
+        List<TechnicalFixtureModel> rows = List.of(first, second);
+        MappedStatement statement = registeredWorkerStatement("selectDue", SqlCommandType.SELECT);
+
+        try (var ignored = MDC.putCloseable(EgonColaTenantIdProvider.DEFAULT_MDC_KEY, "0")) {
+            EgonColaTechnicalTenantScope.execute(PositiveTenantWorkerMapper.class, () -> {
+                assertThat(intercept(resultInvocation(statement, rows))).isSameAs(rows);
+                assertThat(first.getTenantId()).isEqualTo(91L);
+                assertThat(second.getTenantId()).isEqualTo(92L);
+                assertThat(MDC.get(EgonColaTenantIdProvider.DEFAULT_MDC_KEY)).isEqualTo("0");
+                second.setVersion(-1L);
+                assertConstraint(resultInvocation(statement, rows), "version");
+                return null;
+            });
+        }
+        assertThat(EgonColaTechnicalTenantScope.isActive()).isFalse();
+    }
+
+    @Test
+    void workerDeclarationDoesNotAuthorizeWritesOrOrdinaryReads() {
+        TechnicalFixtureModel businessRow = technicalModel();
+        businessRow.setTenantId(91L);
+        MappedStatement declared = registeredWorkerStatement("selectDue", SqlCommandType.SELECT);
+        MappedStatement ordinary = registeredWorkerStatement("findByIdentity", SqlCommandType.SELECT);
+        MappedStatement wrongCommand = registeredWorkerStatement("selectDue", SqlCommandType.UPDATE);
+        MappedStatement unregistered = new MappedStatement.Builder(new Configuration(),
+                PositiveTenantWorkerMapper.class.getName() + ".selectDue",
+                new StaticSqlSource(new Configuration(), "SELECT 1"), SqlCommandType.SELECT).build();
+        try (var ignored = MDC.putCloseable(EgonColaTenantIdProvider.DEFAULT_MDC_KEY, "0")) {
+            assertScopeRequired(resultInvocation(declared, List.of(businessRow)));
+            EgonColaTechnicalTenantScope.execute(PositiveTenantWorkerMapper.class, () -> {
+                assertTenantMismatch(resultInvocation(ordinary, List.of(businessRow)));
+                assertTenantMismatch(resultInvocation(wrongCommand, List.of(businessRow)));
+                assertTenantMismatch(resultInvocation(unregistered, List.of(businessRow)));
+                assertTenantMismatch(parameterInvocation(declared, businessRow));
+                assertTenantMismatch(parameterInvocation(wrongCommand, businessRow));
+                assertTenantMismatch(resultInvocation(declared, List.of(businessModel(91L))));
+                return null;
+            });
+        }
+        try (var ignored = MDC.putCloseable(EgonColaTenantIdProvider.DEFAULT_MDC_KEY, "92")) {
+            EgonColaTechnicalTenantScope.execute(PositiveTenantWorkerMapper.class, () -> {
+                assertTenantMismatch(resultInvocation(declared, List.of(businessRow)));
+                assertTenantMismatch(resultInvocation(ordinary, List.of(businessRow)));
+                businessRow.setTenantId(92L);
+                assertThat(intercept(resultInvocation(ordinary, List.of(businessRow)))).isEqualTo(List.of(businessRow));
+                return null;
+            });
+        }
+    }
+
+    @Test
     void ordinaryPositiveTenantRetainsFullValidationAndOwnerMatching() {
         try (var ignored = MDC.putCloseable(EgonColaTenantIdProvider.DEFAULT_MDC_KEY, "7")) {
             TestBusinessModel model = businessModel(7L);
@@ -293,6 +349,11 @@ class EgonColaTechnicalTenantModelValidationTest {
         }
     }
 
+    private void assertTenantMismatch(Invocation invocation) {
+        assertThatThrownBy(() -> intercept(invocation)).isInstanceOf(IllegalStateException.class)
+                .hasMessage("TENANT_CONTEXT_MISMATCH");
+    }
+
     private void assertConstraint(Invocation invocation, String property) {
         assertThatThrownBy(() -> intercept(invocation)).isInstanceOfSatisfying(
                 ConstraintViolationException.class, failure -> assertThat(failure.getConstraintViolations())
@@ -310,8 +371,12 @@ class EgonColaTechnicalTenantModelValidationTest {
     }
 
     private static Invocation parameterInvocation(Class<?> mapperType, SqlCommandType command, Object parameter) {
+        return parameterInvocation(mapperType == null ? null : mappedStatement(mapperType, command), parameter);
+    }
+
+    private static Invocation parameterInvocation(MappedStatement statement, Object parameter) {
         StatementParameterHandler handler = mock(StatementParameterHandler.class);
-        handler.mappedStatement = mapperType == null ? null : mappedStatement(mapperType, command);
+        handler.mappedStatement = statement;
         when(handler.getParameterObject()).thenReturn(parameter);
         try {
             return new Invocation(handler, ParameterHandler.class.getMethod("setParameters", PreparedStatement.class),
@@ -322,16 +387,30 @@ class EgonColaTechnicalTenantModelValidationTest {
     }
 
     private static Invocation resultInvocation(Class<?> mapperType, List<?> rows) {
+        return resultInvocation(mapperType == null ? null : mappedStatement(mapperType, SqlCommandType.SELECT), rows);
+    }
+
+    private static Invocation resultInvocation(MappedStatement statement, List<?> rows) {
         StatementResultSetHandler handler = mock(StatementResultSetHandler.class);
-        handler.mappedStatement = mapperType == null ? null : mappedStatement(mapperType, SqlCommandType.SELECT);
-        Statement statement = mock(Statement.class);
+        handler.mappedStatement = statement;
+        Statement jdbcStatement = mock(Statement.class);
         try {
-            doReturn(rows).when(handler).handleResultSets(statement);
+            doReturn(rows).when(handler).handleResultSets(jdbcStatement);
             return new Invocation(handler, ResultSetHandler.class.getMethod("handleResultSets", Statement.class),
-                    new Object[]{statement});
+                    new Object[]{jdbcStatement});
         } catch (ReflectiveOperationException | java.sql.SQLException impossibleForMock) {
             throw new AssertionError(impossibleForMock);
         }
+    }
+
+    private static MappedStatement registeredWorkerStatement(String name, SqlCommandType command) {
+        Configuration configuration = new Configuration();
+        configuration.addMapper(PositiveTenantWorkerMapper.class);
+        MappedStatement statement = new MappedStatement.Builder(configuration,
+                PositiveTenantWorkerMapper.class.getName() + "." + name,
+                new StaticSqlSource(configuration, "SELECT id FROM platform_control.technical_fixture"), command).build();
+        configuration.addMappedStatement(statement);
+        return statement;
     }
 
     private static MappedStatement mappedStatement(Class<?> mapperType, SqlCommandType command) {
@@ -387,6 +466,14 @@ class EgonColaTechnicalTenantModelValidationTest {
     @EgonColaExplicitTenantScopeMapper(technicalModel = OtherTechnicalModel.class,
             technicalTable = "platform_control.other_technical_fixture")
     private interface OtherTechnicalMapper extends EgonColaMapper<OtherTechnicalModel> { }
+
+    @EgonColaExplicitTenantScopeMapper(technicalModel = TechnicalFixtureModel.class,
+            technicalTable = "platform_control.technical_fixture", allowPositiveTenant = true,
+            technicalReadStatements = "selectDue")
+    private interface PositiveTenantWorkerMapper extends EgonColaMapper<TechnicalFixtureModel> {
+        List<TechnicalFixtureModel> selectDue();
+        List<TechnicalFixtureModel> findByIdentity();
+    }
 
     private interface OrdinaryMapper extends EgonColaMapper<TestBusinessModel> { }
 

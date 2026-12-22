@@ -25,7 +25,13 @@ import java.util.List;
 @EgonColaExplicitTenantScopeMapper(
         technicalModel = OutboxMessagePO.class,
         technicalTable = "egon_outbox.egon_cola_outbox_message",
-        allowPositiveTenant = true)
+        allowPositiveTenant = true,
+        technicalReadStatements = {
+                "selectDueCandidates", "selectDueCandidatesByChannels",
+                "selectByMessageIdsCandidates", "selectByMessageIdsCandidatesByChannels",
+                "selectProcessingForUpdate", "selectExpiredSucceededCandidates", "selectExhaustedCandidates",
+                "selectSafeDue", "selectSafeExpired", "selectSafeRow"
+        })
 @Mapper
 @Validated
 public interface OutboxMessageDAO extends EgonColaMapper<OutboxMessagePO> {

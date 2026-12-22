@@ -12,7 +12,7 @@
     </parent>
 
     <artifactId>stellar-enclosure-component-common-mybatis-plus-sharding-jdbc-ext-spring-boot-starter</artifactId>
-    <version>0.0.3</version>
+    <version>0.0.4</version>
     <packaging>jar</packaging>
     <name>stellar-enclosure-component-common-mybatis-plus-sharding-jdbc-ext-spring-boot-starter</name>
     <description>MyBatis-Plus repositories, ShardingSphere-JDBC, PostgreSQL DDL, and guarded LOCAL transactions for Stellar Enclosure.</description>

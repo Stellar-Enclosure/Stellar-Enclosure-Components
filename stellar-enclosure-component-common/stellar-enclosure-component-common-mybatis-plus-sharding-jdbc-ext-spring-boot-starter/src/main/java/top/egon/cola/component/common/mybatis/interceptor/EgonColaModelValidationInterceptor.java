@@ -169,7 +169,10 @@ public final class EgonColaModelValidationInterceptor implements Interceptor {
         if (!violations.isEmpty()) {
             throw new ConstraintViolationException(violations);
         }
-        if (!EgonColaTenantIdProvider.currentTenantId().equals(model.getTenantId())) {
+        if (!EgonColaTenantIdProvider.currentTenantId().equals(model.getTenantId())
+                && !(operation == EgonColaModelValidationGroups.Operation.LOADED
+                && EgonColaTechnicalTenantScope.allowsTechnicalReadResult(
+                        model.getClass(), model.getTenantId(), mappedStatement))) {
             throw new IllegalStateException("TENANT_CONTEXT_MISMATCH");
         }
     }

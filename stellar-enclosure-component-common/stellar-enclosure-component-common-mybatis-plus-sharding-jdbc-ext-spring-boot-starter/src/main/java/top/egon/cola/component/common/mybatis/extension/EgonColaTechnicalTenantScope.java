@@ -2,6 +2,7 @@ package top.egon.cola.component.common.mybatis.extension;
 
 import com.baomidou.mybatisplus.annotation.TableName;
 import org.apache.ibatis.mapping.MappedStatement;
+import org.apache.ibatis.mapping.SqlCommandType;
 import top.egon.cola.component.common.mybatis.business.EgonColaTenantIdProvider;
 import top.egon.cola.component.common.mybatis.model.EgonModel;
 import top.egon.cola.component.common.mybatis.routing.EgonColaPhysicalTargetBO;
@@ -9,10 +10,11 @@ import top.egon.cola.component.common.mybatis.routing.EgonColaRoutingProfileBO;
 
 import java.lang.reflect.Modifier;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
-/** Synchronous capability for one explicitly declared fixed-zero Mapper/model/table boundary. */
+/** Synchronous capability for one explicitly declared technical Mapper/model/table boundary. */
 public final class EgonColaTechnicalTenantScope {
 
     private static final Pattern QUALIFIED_TABLE =
@@ -27,7 +29,7 @@ public final class EgonColaTechnicalTenantScope {
         return CURRENT.get() != null;
     }
 
-    /** Binds only the capability; trusted caller context must independently supply MDC tenant zero. */
+    /** Binds only the capability. The trusted caller must independently supply the appropriate tenant MDC. */
     public static <T> T execute(Class<?> mapperType, Supplier<T> action) {
         Objects.requireNonNull(action, "action");
         ScopeVO selected = descriptor(mapperType);
@@ -94,6 +96,26 @@ public final class EgonColaTechnicalTenantScope {
                 || !active.table().equals(modelTable(modelType))) {
             throw scopeRequired();
         }
+    }
+
+    /** Allows only explicitly declared worker SELECT results to carry a positive business tenant. */
+    public static boolean allowsTechnicalReadResult(Class<?> modelType, Long tenantId, MappedStatement statement) {
+        ScopeVO scope = CURRENT.get();
+        if (tenantId == null || tenantId <= 0L || scope == null || !scope.allowPositiveTenant()
+                || scope.modelType() != modelType || !scope.table().equals(modelTable(modelType))
+                || statement == null || statement.getSqlCommandType() != SqlCommandType.SELECT
+                || !scope.mapperType().getName().equals(namespace(statement))
+                || EgonColaTenantIdProvider.currentTenantId() != 0L) {
+            return false;
+        }
+        var configuration = statement.getConfiguration();
+        if (configuration == null || !configuration.getMapperRegistry().hasMapper(scope.mapperType())
+                || !configuration.hasStatement(statement.getId(), false)
+                || configuration.getMappedStatement(statement.getId(), false) != statement) {
+            return false;
+        }
+        String statementName = statement.getId().substring(scope.mapperType().getName().length() + 1);
+        return scope.technicalReadStatements().contains(statementName);
     }
 
     /** Distinguishes the explicit technical capability from legacy scalar tenant policy. */
@@ -191,11 +213,19 @@ public final class EgonColaTechnicalTenantScope {
                 || !marker.technicalTable().equals(modelTable(marker.technicalModel()))) {
             throw new IllegalArgumentException("Technical tenant Mapper must declare its exact model and schema.table");
         }
-        return new ScopeVO(mapperType, marker.technicalModel(), marker.technicalTable(), marker.allowPositiveTenant());
+        Set<String> workerReads = Set.of(marker.technicalReadStatements());
+        if (!workerReads.isEmpty() && (!marker.allowPositiveTenant()
+                || workerReads.stream().anyMatch(name -> java.util.Arrays.stream(mapperType.getDeclaredMethods())
+                        .noneMatch(method -> !method.isDefault() && name.equals(method.getName()))))) {
+            throw new IllegalArgumentException("Technical tenant reads must identify declared Mapper statements");
+        }
+        return new ScopeVO(mapperType, marker.technicalModel(), marker.technicalTable(),
+                marker.allowPositiveTenant(), workerReads);
     }
 
     private static boolean isTechnical(EgonColaExplicitTenantScopeMapper marker) {
-        return marker != null && (marker.technicalModel() != Void.class || !marker.technicalTable().isEmpty());
+        return marker != null && (marker.technicalModel() != Void.class || !marker.technicalTable().isEmpty()
+                || marker.technicalReadStatements().length != 0);
     }
 
     private static String modelTable(Class<?> modelType) {
@@ -219,5 +249,6 @@ public final class EgonColaTechnicalTenantScope {
         return new IllegalStateException("TECHNICAL_TENANT_SCOPE_REQUIRED");
     }
 
-    private record ScopeVO(Class<?> mapperType, Class<?> modelType, String table, boolean allowPositiveTenant) { }
+    private record ScopeVO(Class<?> mapperType, Class<?> modelType, String table, boolean allowPositiveTenant,
+                           Set<String> technicalReadStatements) { }
 }
