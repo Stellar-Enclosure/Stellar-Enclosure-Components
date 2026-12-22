@@ -20,6 +20,8 @@ import top.egon.cola.component.common.id.provider.MachineIdProvider;
 import top.egon.cola.component.common.id.provider.RedisMachineIdProvider;
 import top.egon.cola.component.common.id.snowflake.SnowflakeIdGenerator;
 
+import java.util.UUID;
+
 /**
  * Spring Boot auto-configuration that binds the static Snowflake ID engine during the configuration
  * phase.
@@ -191,7 +193,10 @@ public class IdGeneratorAutoConfiguration implements DisposableBean {
             try {
                 String env = resolveEnv(redis.getEnv(), environment);
                 String app = resolveApp(redis.getApp(), environment);
-                var provider = new RedisMachineIdProvider(client, env, app, redis.getLeaseDuration(), redis.getRenewInterval());
+                String owner = resolveInstanceId(redis.getRegisterCode(), app, environment);
+                var provider = new RedisMachineIdProvider(client, env, app,
+                        redis.getLeaseDuration(), redis.getRenewInterval(),
+                        redis.getReclaimGrace(), redis.getRecoverInterval(), owner);
                 return new RedisAllocation(provider, owned ? client : null);
             } catch (RuntimeException | Error failure) {
                 if (owned) {
@@ -250,6 +255,34 @@ public class IdGeneratorAutoConfiguration implements DisposableBean {
                 return springAppName.trim();
             }
             return null;
+        }
+
+        private static String resolveInstanceId(String configuredRegisterCode, String app, Environment environment) {
+            String candidate = configuredRegisterCode;
+            if (!hasText(candidate)) {
+                candidate = environment.getProperty("POD_NAME");
+            }
+            if (!hasText(candidate)) {
+                candidate = environment.getProperty("HOSTNAME");
+            }
+            if (!hasText(candidate)) {
+                candidate = hasText(app) ? app : "node";
+            }
+            StringBuilder sanitized = new StringBuilder(110);
+            String trimmed = candidate.trim();
+            for (int index = 0; index < trimmed.length() && sanitized.length() < 100; index++) {
+                char ch = trimmed.charAt(index);
+                if (ch >= 0x21 && ch <= 0x7e && ch != '|') {
+                    sanitized.append(ch);
+                } else {
+                    sanitized.append('-');
+                }
+            }
+            if (sanitized.isEmpty()) {
+                sanitized.append("node");
+            }
+            String bootNonce = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+            return sanitized.append(':').append(bootNonce).toString();
         }
 
         private static boolean hasText(String value) {

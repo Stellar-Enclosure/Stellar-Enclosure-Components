@@ -7,6 +7,7 @@ import top.egon.cola.component.common.id.provider.MachineIdProvider;
 
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Static entry point for Snowflake ID generation.
@@ -96,8 +97,12 @@ public final class SnowflakeIdGenerator {
      */
     public static long nextLongId() {
         Binding current = boundBinding();
-        return current.provider() == null ? current.engine().nextLongId()
-                : current.provider().issue(current.engine()::nextLongId, SnowflakeIdGenerator::timestampMillis);
+        if (current.provider() == null) {
+            return current.engine().nextLongId();
+        }
+        return current.provider().issueForMachine(
+                machineId -> current.engineFor(machineId).nextLongId(),
+                SnowflakeIdGenerator::timestampMillis);
     }
 
     /**
@@ -132,11 +137,49 @@ public final class SnowflakeIdGenerator {
                 message);
     }
 
-    private record Binding(long machineId, Duration maxClockBackward, SnowflakeLongIdGenerator engine,
-                           MachineIdProvider provider) {
+    private static final class Binding {
+        private final long machineId;
+        private final Duration maxClockBackward;
+        private final MachineIdProvider provider;
+        private final ConcurrentHashMap<Long, SnowflakeLongIdGenerator> engines = new ConcurrentHashMap<>(4);
+        private volatile long activeMachineId;
+        private volatile SnowflakeLongIdGenerator activeEngine;
 
-        private Binding {
-            Objects.requireNonNull(engine, "engine must not be null");
+        private Binding(long machineId, Duration maxClockBackward, SnowflakeLongIdGenerator engine,
+                        MachineIdProvider provider) {
+            this.machineId = machineId;
+            this.maxClockBackward = maxClockBackward;
+            this.provider = provider;
+            this.activeMachineId = machineId;
+            this.activeEngine = Objects.requireNonNull(engine, "engine must not be null");
+            this.engines.put(machineId, this.activeEngine);
+        }
+
+        private long machineId() {
+            return machineId;
+        }
+
+        private Duration maxClockBackward() {
+            return maxClockBackward;
+        }
+
+        private SnowflakeLongIdGenerator engine() {
+            return activeEngine;
+        }
+
+        private MachineIdProvider provider() {
+            return provider;
+        }
+
+        private SnowflakeLongIdGenerator engineFor(long targetMachineId) {
+            if (activeMachineId == targetMachineId) {
+                return activeEngine;
+            }
+            SnowflakeLongIdGenerator resolved = engines.computeIfAbsent(targetMachineId,
+                    id -> new SnowflakeLongIdGenerator(id, maxClockBackward));
+            activeEngine = resolved;
+            activeMachineId = targetMachineId;
+            return resolved;
         }
     }
 }

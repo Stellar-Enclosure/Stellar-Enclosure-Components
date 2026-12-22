@@ -31,6 +31,16 @@ public interface MachineIdProvider {
         return id;
     }
 
+    /**
+     * Issues through this provider's current active machine identifier, allowing dynamic providers
+     * that self-heal and rebind to another slot to route generation atomically under their lease lock.
+     */
+    default long issueForMachine(LongUnaryOperator generatorByMachineId, LongUnaryOperator timestampDecoder) {
+        Objects.requireNonNull(generatorByMachineId, "generatorByMachineId");
+        Objects.requireNonNull(timestampDecoder, "timestampDecoder");
+        return issue(() -> generatorByMachineId.applyAsLong(getMachineId()), timestampDecoder);
+    }
+
     /** Static/custom implementations remain source compatible; leased providers override this fence. */
     default void assertIssuanceAvailable() {
     }

@@ -143,8 +143,10 @@ class IdGeneratorAutoConfigurationTest {
                     IdGeneratorProperties properties = context.getBean(IdGeneratorProperties.class);
                     assertThat(properties.getMaxClockBackward()).isEqualTo(Duration.ofMillis(5));
                     assertThat(properties.getRedis().isEnabled()).isTrue();
-                    assertThat(properties.getRedis().getLeaseDuration()).isEqualTo(Duration.ofMinutes(5));
-                    assertThat(properties.getRedis().getRenewInterval()).isEqualTo(Duration.ofMinutes(1));
+                    assertThat(properties.getRedis().getLeaseDuration()).isEqualTo(Duration.ofSeconds(60));
+                    assertThat(properties.getRedis().getRenewInterval()).isEqualTo(Duration.ofSeconds(15));
+                    assertThat(properties.getRedis().getReclaimGrace()).isEqualTo(Duration.ofSeconds(5));
+                    assertThat(properties.getRedis().getRecoverInterval()).isEqualTo(Duration.ofSeconds(2));
                 });
         new ApplicationContextRunner()
                 .withUserConfiguration(PropertiesBindingConfiguration.class)
@@ -152,15 +154,21 @@ class IdGeneratorAutoConfigurationTest {
                         "egon.cola.component.id.max-clock-backward=7ms",
                         "egon.cola.component.id.redis.env=prod",
                         "egon.cola.component.id.redis.app=order-service",
+                        "egon.cola.component.id.redis.register-code=order-service-0",
                         "egon.cola.component.id.redis.lease-duration=10m",
-                        "egon.cola.component.id.redis.renew-interval=2m")
+                        "egon.cola.component.id.redis.renew-interval=2m",
+                        "egon.cola.component.id.redis.reclaim-grace=8s",
+                        "egon.cola.component.id.redis.recover-interval=3s")
                 .run(context -> {
                     IdGeneratorProperties properties = context.getBean(IdGeneratorProperties.class);
                     assertThat(properties.getMaxClockBackward()).isEqualTo(Duration.ofMillis(7));
                     assertThat(properties.getRedis().getEnv()).isEqualTo("prod");
                     assertThat(properties.getRedis().getApp()).isEqualTo("order-service");
+                    assertThat(properties.getRedis().getRegisterCode()).isEqualTo("order-service-0");
                     assertThat(properties.getRedis().getLeaseDuration()).isEqualTo(Duration.ofMinutes(10));
                     assertThat(properties.getRedis().getRenewInterval()).isEqualTo(Duration.ofMinutes(2));
+                    assertThat(properties.getRedis().getReclaimGrace()).isEqualTo(Duration.ofSeconds(8));
+                    assertThat(properties.getRedis().getRecoverInterval()).isEqualTo(Duration.ofSeconds(3));
                 });
     }
 
@@ -251,6 +259,33 @@ class IdGeneratorAutoConfigurationTest {
                 });
         // Spring owns a custom provider bean; the auto-configuration must not close it a second time.
         assertThat(provider.closes.get()).isEqualTo(1);
+    }
+
+    @Test
+    void snowflakeHotRebindsMachineIdDynamicallyWithoutProcessRestart() {
+        IsolatedEngine engine = isolatedEngine();
+        AtomicInteger dynamicSlot = new AtomicInteger(0);
+        MachineIdProvider dynamicProvider = new MachineIdProvider() {
+            @Override
+            public long getMachineId() {
+                return dynamicSlot.get();
+            }
+
+            @Override
+            public long issueForMachine(LongUnaryOperator generatorByMachineId, LongUnaryOperator timestampDecoder) {
+                return generatorByMachineId.applyAsLong(dynamicSlot.get());
+            }
+        };
+        engine.runner().withBean(MachineIdProvider.class, () -> dynamicProvider)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    long firstId = engine.nextLongId();
+                    assertThat((firstId >>> 12) & 0x3FFL).isEqualTo(0L);
+                    dynamicSlot.set(7);
+                    long reboundId = engine.nextLongId();
+                    assertThat((reboundId >>> 12) & 0x3FFL).isEqualTo(7L);
+                    assertThat(reboundId).isNotEqualTo(firstId);
+                });
     }
 
     @Test
@@ -693,6 +728,11 @@ class IdGeneratorAutoConfigurationTest {
         public long issue(LongSupplier generator, LongUnaryOperator timestampDecoder) {
             issues.incrementAndGet();
             return MachineIdProvider.super.issue(generator, timestampDecoder);
+        }
+
+        @Override
+        public long issueForMachine(LongUnaryOperator generatorByMachineId, LongUnaryOperator timestampDecoder) {
+            return MachineIdProvider.super.issueForMachine(generatorByMachineId, timestampDecoder);
         }
 
         @Override

@@ -92,17 +92,26 @@ public class IdGeneratorProperties {
     public static class Redis {
 
         /** Default duration of the issuance lease recorded in Redis. */
-        public static final Duration DEFAULT_LEASE_DURATION = Duration.ofMinutes(5);
+        public static final Duration DEFAULT_LEASE_DURATION = Duration.ofSeconds(60);
 
         /** Default background heartbeat renewal interval. */
-        public static final Duration DEFAULT_RENEW_INTERVAL = Duration.ofMinutes(1);
+        public static final Duration DEFAULT_RENEW_INTERVAL = Duration.ofSeconds(15);
+
+        /** Default grace buffer past an expired active slot's upper bound before automatic reclamation. */
+        public static final Duration DEFAULT_RECLAIM_GRACE = Duration.ofSeconds(5);
+
+        /** Default retry interval while automatically recovering a lost lease in the background. */
+        public static final Duration DEFAULT_RECOVER_INTERVAL = Duration.ofSeconds(2);
 
         private boolean enabled = true;
         private boolean requireLease;
         private String env;
         private String app;
+        private String registerCode;
         private Duration leaseDuration = DEFAULT_LEASE_DURATION;
         private Duration renewInterval = DEFAULT_RENEW_INTERVAL;
+        private Duration reclaimGrace = DEFAULT_RECLAIM_GRACE;
+        private Duration recoverInterval = DEFAULT_RECOVER_INTERVAL;
 
         /**
          * Returns whether Redis machine-ID lease allocation is enabled when static {@code machine-id} is absent.
@@ -169,6 +178,24 @@ public class IdGeneratorProperties {
         }
 
         /**
+         * Returns the optional registration identity prefix recorded on the leased slot.
+         *
+         * @return registration code prefix, or {@code null} to fall back to pod/host name
+         */
+        public String getRegisterCode() {
+            return registerCode;
+        }
+
+        /**
+         * Sets the optional registration identity prefix recorded on the leased slot.
+         *
+         * @param registerCode registration code prefix
+         */
+        public void setRegisterCode(String registerCode) {
+            this.registerCode = registerCode;
+        }
+
+        /**
          * Returns the duration of the issuance lease. The slot record remains persistent.
          *
          * @return positive lease duration
@@ -202,6 +229,42 @@ public class IdGeneratorProperties {
          */
         public void setRenewInterval(Duration renewInterval) {
             this.renewInterval = renewInterval;
+        }
+
+        /**
+         * Returns the safety buffer past an expired active slot's upper watermark before automatic reclamation.
+         *
+         * @return non-negative grace duration
+         */
+        public Duration getReclaimGrace() {
+            return reclaimGrace;
+        }
+
+        /**
+         * Sets the safety buffer past an expired active slot's upper watermark before automatic reclamation.
+         *
+         * @param reclaimGrace non-negative grace duration
+         */
+        public void setReclaimGrace(Duration reclaimGrace) {
+            this.reclaimGrace = reclaimGrace;
+        }
+
+        /**
+         * Returns the retry interval while automatically recovering a lost lease in the background.
+         *
+         * @return positive recovery retry interval
+         */
+        public Duration getRecoverInterval() {
+            return recoverInterval;
+        }
+
+        /**
+         * Sets the retry interval while automatically recovering a lost lease in the background.
+         *
+         * @param recoverInterval positive recovery retry interval
+         */
+        public void setRecoverInterval(Duration recoverInterval) {
+            this.recoverInterval = recoverInterval;
         }
     }
 }

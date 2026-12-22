@@ -19,6 +19,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,8 +31,10 @@ import static org.mockito.Mockito.when;
 
 class RedisMachineIdProviderTest {
 
-    private static final Duration LEASE = Duration.ofMinutes(5);
-    private static final Duration RENEW = Duration.ofMinutes(1);
+    private static final Duration LEASE = Duration.ofSeconds(60);
+    private static final Duration RENEW = Duration.ofSeconds(15);
+    private static final Duration GRACE = Duration.ofSeconds(5);
+    private static final Duration RECOVER = Duration.ofSeconds(2);
 
     @Test
     void acquisitionDeclaresEveryCandidateSlotAsAnExplicitSameScopeEvalKey() {
@@ -49,15 +52,27 @@ class RedisMachineIdProviderTest {
     }
 
     @Test
-    void allocatesSequentialSlotsWithinSameEnvAndAppAndAdvancesRingCursor() {
+    void allocatesLowestAvailableSlotsAndReclaimsReleasedSlotOnceWatermarkPasses() {
         FakeRedisCluster redis = new FakeRedisCluster();
-        try (var first = provider(redis, "pod-1"); var second = provider(redis, "pod-2");
-             var third = provider(redis, "pod-3")) {
+        var first = provider(redis, "svc-a:1111");
+        var second = provider(redis, "svc-b:2222");
+        try {
             assertThat(first.getMachineId()).isZero();
             assertThat(second.getMachineId()).isEqualTo(1);
-            assertThat(third.getMachineId()).isEqualTo(2);
-            assertThat(first.getMachineId()).isZero();
-            assertThat(redis.cursor(first.cursorKey())).isEqualTo(3);
+            first.close();
+            // Immediately after close, slot 0 is within the 2s release safety window -> next gets slot 2.
+            try (var duringCooldown = provider(redis, "svc-c:3333")) {
+                assertThat(duringCooldown.getMachineId()).isEqualTo(2);
+            }
+            // After 3 seconds (> 2s release watermark), slot 0 is automatically reclaimed first!
+            redis.advance(Duration.ofSeconds(3));
+            try (var reclaimer = provider(redis, "svc-d:4444")) {
+                assertThat(reclaimer.getMachineId()).isZero();
+                assertThat(redis.slot(reclaimer.slotKey(0)).floor()).isPositive();
+            }
+        } finally {
+            first.close();
+            second.close();
         }
     }
 
@@ -74,13 +89,15 @@ class RedisMachineIdProviderTest {
     }
 
     @Test
-    void closeLeavesAPersistentWatermarkAndRingCursorAvoidsImmediateReuse() {
+    void closeLeavesClampedPersistentWatermarkAndBlocksImmediateReuse() {
         FakeRedisCluster redis = new FakeRedisCluster();
         var old = provider(redis, "old");
         assertThat(old.getMachineId()).isZero();
-        long upper = redis.slot(old.slotKey(0)).upper();
+        long originalUpper = redis.slot(old.slotKey(0)).upper();
         old.close();
-        assertThat(redis.values.get(old.slotKey(0))).isEqualTo("R|" + upper);
+        assertThat(redis.values.get(old.slotKey(0))).startsWith("R|");
+        long releasedUpper = redis.slot(old.slotKey(0)).upper();
+        assertThat(releasedUpper).isGreaterThan(redis.nowMillis).isLessThanOrEqualTo(originalUpper);
         assertThat(redis.lastReleaseKeys).containsExactly(old.cursorKey(), old.slotKey(0));
         try (var canary = provider(redis, "canary")) { assertThat(canary.getMachineId()).isEqualTo(1); }
         assertThatThrownBy(old::getMachineId).isInstanceOf(CommonException.class);
@@ -105,86 +122,102 @@ class RedisMachineIdProviderTest {
             assertThat(redis.slot(later.slotKey(0)).floor()).isEqualTo(oldUpper + 1);
             assertThat(later.issue(() -> 42, ignored -> oldUpper + 1)).isEqualTo(42);
             assertThatThrownBy(() -> later.issue(() -> 43, ignored -> oldUpper)).isInstanceOf(CommonException.class);
-            assertThatThrownBy(later::assertIssuanceAvailable).isInstanceOf(CommonException.class);
+            assertThat(later.isRecovering()).isTrue();
+            assertThat(later.isLeaseTerminated()).isFalse();
         }
     }
 
     @Test
-    void renewalExtendsOnlyAStillConfirmedLeaseAndNeverExpiresPersistentKeys() {
-        FakeRedisCluster redis = new FakeRedisCluster();
-        try (var provider = provider(redis, "owner")) {
-            provider.getMachineId();
-            redis.advance(Duration.ofMinutes(1));
-            assertThat(provider.renewOnce()).isEqualTo(1);
-            assertThat(redis.slot(provider.slotKey(0)).expiry()).isEqualTo(redis.nowMillis + LEASE.toMillis());
-            assertThat(redis.lastRenewKeys).containsExactly(provider.cursorKey(), provider.slotKey(0));
-            redis.advance(Duration.ofMinutes(4));
-            provider.assertIssuanceAvailable();
-            redis.advance(Duration.ofMinutes(1));
-            assertThatThrownBy(provider::assertIssuanceAvailable).isInstanceOf(CommonException.class);
-            assertThat(provider.renewOnce()).isEqualTo(-1);
-            assertThat(redis.slot(provider.slotKey(0)).owner()).isEqualTo("owner");
-        }
-    }
-
-    @Test
-    void missingSlotIsTerminalAndCannotSelfHealEvenIfARecordLaterReappears() {
-        FakeRedisCluster redis = new FakeRedisCluster();
-        try (var provider = provider(redis, "owner")) {
-            provider.getMachineId();
-            redis.values.remove(provider.slotKey(0));
-            assertThat(provider.renewOnce()).isZero();
-            assertThat(redis.values).doesNotContainKey(provider.slotKey(0));
-            redis.values.put(provider.slotKey(0), "A|owner|" + (redis.nowMillis + LEASE.toMillis())
-                    + "|0|" + (redis.nowMillis + LEASE.toMillis()));
-            assertThat(provider.renewOnce()).isEqualTo(-1);
-            assertThatThrownBy(provider::getMachineId).isInstanceOf(CommonException.class);
-            AtomicInteger generators = new AtomicInteger();
-            assertThatThrownBy(() -> provider.issue(generators::incrementAndGet, ignored -> redis.nowMillis))
-                    .isInstanceOf(CommonException.class);
-            assertThat(generators).hasValue(0);
-        }
-    }
-
-    @Test
-    void expiredActiveOwnersRemainFrozenForNewProcesses() {
+    void expiredActiveSlotIsReclaimedAutomaticallyOnlyAfterGracePeriod() {
         FakeRedisCluster redis = new FakeRedisCluster();
         redis.fillActive("prod", "order-service");
-        redis.advance(LEASE.plusSeconds(1));
-        try (var next = provider(redis, "next")) {
-            assertThatThrownBy(next::getMachineId).isInstanceOf(CommonException.class)
+        long originalUpper = redis.slot(redis.slotKey(0)).upper();
+        // Before expiry + grace (at expiry + 4s), slot cannot be stolen yet.
+        redis.advance(LEASE.plusSeconds(4));
+        try (var tooEarly = provider(redis, "too-early")) {
+            assertThatThrownBy(tooEarly::getMachineId).isInstanceOf(CommonException.class)
                     .hasMessageContaining("No available Snowflake machine-id slot");
-            assertThat(redis.slot(next.slotKey(0)).state()).isEqualTo("A");
+        }
+        // Strictly past expiry + 5s grace, slot 0 is automatically reclaimed with floor = originalUpper + 1.
+        redis.advance(Duration.ofSeconds(2));
+        try (var next = provider(redis, "next-owner")) {
+            assertThat(next.getMachineId()).isZero();
+            assertThat(redis.slot(next.slotKey(0)).owner()).isEqualTo("next-owner");
+            assertThat(redis.slot(next.slotKey(0)).floor()).isEqualTo(originalUpper + 1);
         }
     }
 
     @Test
-    void ownerConflictStopsIssuanceAndCloseCannotOverwriteTheOtherOwner() {
-        FakeRedisCluster redis = new FakeRedisCluster();
-        var provider = provider(redis, "owner");
-        provider.getMachineId();
-        redis.forceOwner(provider.slotKey(0), "other");
-        assertThat(provider.renewOnce()).isZero();
-        assertThatThrownBy(provider::assertIssuanceAvailable).isInstanceOf(CommonException.class);
-        provider.close();
-        assertThat(redis.slot(provider.slotKey(0)).owner()).isEqualTo("other");
+    void changedRedisAuthorityAutoRebindsDuringRenewalAndStartupWithoutManualIntervention() {
+        for (String newAuthority : List.of("b".repeat(40) + ":67", "c".repeat(40) + ":68")) {
+            FakeRedisCluster redis = new FakeRedisCluster();
+            try (var existing = provider(redis, "existing-pod:1111")) {
+                assertThat(existing.getMachineId()).isZero();
+                redis.runId = newAuthority;
+                redis.advance(Duration.ofSeconds(15));
+                // Running pod seamlessly auto-rebinds cursor to new run_id:epoch without losing its lease!
+                assertThat(existing.renewOnce()).isEqualTo(1);
+                existing.assertIssuanceAvailable();
+                assertThat(redis.values.get(existing.cursorKey())).startsWith("V1|" + newAuthority + "|");
+                // Brand new pod starting after Redis failover also succeeds immediately on slot 1.
+                try (var newcomer = provider(redis, "newcomer-pod:2222")) {
+                    assertThat(newcomer.getMachineId()).isEqualTo(1);
+                }
+            }
+        }
     }
 
     @Test
-    void changedRedisAuthorityFreezesExistingAndNewOwnersWithoutRewritingThePool() {
-        for (String authority : List.of("b".repeat(40) + ":2", "a".repeat(40) + ":2")) {
-            FakeRedisCluster redis = new FakeRedisCluster();
-            var existing = provider(redis, "existing");
-            existing.getMachineId();
-            Map<String, String> before = Map.copyOf(redis.values);
-            redis.runId = authority;
-            assertThat(existing.renewOnce()).isZero();
-            assertThatThrownBy(existing::assertIssuanceAvailable).isInstanceOf(CommonException.class);
-            existing.close();
-            try (var newcomer = provider(redis, "new")) {
-                assertThatThrownBy(newcomer::getMachineId).isInstanceOf(CommonException.class);
-            }
-            assertThat(redis.values).isEqualTo(before);
+    void ownerConflictTriggersSelfHealingDynamicRebindToAnotherSlot() {
+        FakeRedisCluster redis = new FakeRedisCluster();
+        try (var provider = provider(redis, "owner-a:1111")) {
+            assertThat(provider.getMachineId()).isZero();
+            // Another process forcibly took slot 0 -> renewOnce detects conflict and auto-rebinds to slot 1!
+            redis.forceOwner(provider.slotKey(0), "other-owner:9999");
+            assertThat(provider.renewOnce()).isEqualTo(1);
+            assertThat(provider.getMachineId()).isEqualTo(1);
+            assertThat(provider.isRecovering()).isFalse();
+            assertThat(provider.isLeaseTerminated()).isFalse();
+            AtomicLong seenMachine = new AtomicLong(-1);
+            long id = provider.issueForMachine(machineId -> {
+                seenMachine.set(machineId);
+                return 100L + machineId;
+            }, ignored -> redis.wallMillis);
+            assertThat(seenMachine.get()).isEqualTo(1);
+            assertThat(id).isEqualTo(101L);
+            // Closing only releases slot 1 and never touches slot 0 owned by other-owner.
+            provider.close();
+            assertThat(redis.slot(provider.slotKey(0)).owner()).isEqualTo("other-owner:9999");
+            assertThat(redis.slot(provider.slotKey(1)).state()).isEqualTo("R");
+        }
+    }
+
+    @Test
+    void transientRedisOutageEntersRecoveringWhenLeaseExpiresAndAutoHealsWhenRedisReturns() {
+        FakeRedisCluster redis = new FakeRedisCluster();
+        try (var provider = provider(redis, "owner-outage:1111")) {
+            assertThat(provider.getMachineId()).isZero();
+            // Short blip while local lease still has 45s left -> stays ACTIVE without disrupting traffic.
+            redis.advance(Duration.ofSeconds(15));
+            redis.fail = true;
+            assertThat(provider.renewOnce()).isEqualTo(-1);
+            provider.assertIssuanceAvailable();
+            assertThat(provider.isRecovering()).isFalse();
+
+            // Prolonged outage past 60s lease + 5s grace -> enters RECOVERING (fail-closed, not TERMINAL).
+            redis.advance(Duration.ofSeconds(52));
+            assertThat(provider.renewOnce()).isEqualTo(-1);
+            assertThat(provider.isRecovering()).isTrue();
+            assertThat(provider.isLeaseTerminated()).isFalse();
+            assertThatThrownBy(provider::assertIssuanceAvailable).isInstanceOf(CommonException.class);
+
+            // Redis comes back online with a brand-new run_id -> provider auto-recovers!
+            redis.fail = false;
+            redis.runId = "d".repeat(40) + ":99";
+            assertThat(provider.recoverOnce()).isEqualTo(1);
+            assertThat(provider.isRecovering()).isFalse();
+            provider.assertIssuanceAvailable();
+            assertThat(provider.getMachineId()).isZero();
         }
     }
 
@@ -204,33 +237,50 @@ class RedisMachineIdProviderTest {
     }
 
     @Test
-    void aLateSuccessfulRenewalReplyCannotReviveTheOldLocalLease() {
+    void missingSlotDuringRenewalEntersRecoveringAndDoesNotIssueUntilRepaired() {
         FakeRedisCluster redis = new FakeRedisCluster();
         try (var provider = provider(redis, "owner")) {
             provider.getMachineId();
-            redis.advance(Duration.ofMinutes(1));
-            redis.afterRenew = () -> redis.advance(Duration.ofMinutes(4).plusMillis(1));
+            redis.values.remove(provider.slotKey(0));
             assertThat(provider.renewOnce()).isZero();
-            assertThatThrownBy(provider::assertIssuanceAvailable).isInstanceOf(CommonException.class);
-            assertThat(provider.renewOnce()).isEqualTo(-1);
+            assertThat(provider.isRecovering()).isTrue();
+            AtomicInteger generators = new AtomicInteger();
+            assertThatThrownBy(() -> provider.issue(generators::incrementAndGet, ignored -> redis.nowMillis))
+                    .isInstanceOf(CommonException.class);
+            assertThat(generators).hasValue(0);
         }
     }
 
     @Test
-    void unchangedOrBackwardsRedisTimeCannotExtendTheOriginalMonotonicBound() {
+    void renewalExtendsOnlyAStillConfirmedLeaseAndNeverExpiresPersistentKeys() {
         FakeRedisCluster redis = new FakeRedisCluster();
         try (var provider = provider(redis, "owner")) {
             provider.getMachineId();
-            redis.advanceLocal(Duration.ofMinutes(1));
+            redis.advance(Duration.ofSeconds(15));
             assertThat(provider.renewOnce()).isEqualTo(1);
-            redis.advanceLocal(Duration.ofMinutes(4));
+            assertThat(redis.slot(provider.slotKey(0)).expiry()).isEqualTo(redis.nowMillis + LEASE.toMillis());
+            assertThat(redis.lastRenewKeys).containsExactly(provider.cursorKey(), provider.slotKey(0));
+            redis.advance(Duration.ofSeconds(45));
+            provider.assertIssuanceAvailable();
+            redis.advance(Duration.ofSeconds(16));
             assertThatThrownBy(provider::assertIssuanceAvailable).isInstanceOf(CommonException.class);
+            assertThat(provider.isRecovering()).isTrue();
         }
-        FakeRedisCluster backwards = new FakeRedisCluster();
-        try (var provider = provider(backwards, "owner")) {
+    }
+
+    @Test
+    void aLateSuccessfulRenewalReplyTriggersRecoveryInsteadOfExtendingExpiredLease() {
+        FakeRedisCluster redis = new FakeRedisCluster();
+        try (var provider = provider(redis, "owner")) {
             provider.getMachineId();
-            backwards.nowMillis--;
+            redis.advance(Duration.ofSeconds(15));
+            redis.afterRenew = () -> {
+                redis.advanceLocal(Duration.ofSeconds(46));
+                redis.fillActive("prod", "order-service");
+            };
+            // Old deadline already elapsed during renew -> enters recovery and stays RECOVERING when all slots are busy.
             assertThat(provider.renewOnce()).isZero();
+            assertThat(provider.isRecovering()).isTrue();
             assertThatThrownBy(provider::assertIssuanceAvailable).isInstanceOf(CommonException.class);
         }
     }
@@ -254,14 +304,14 @@ class RedisMachineIdProviderTest {
                 redis.advanceLocal(LEASE.plusMillis(1));
                 return 42;
             }, ignored -> redis.wallMillis)).isInstanceOf(CommonException.class);
-            assertThat(provider.renewOnce()).isEqualTo(-1);
+            assertThat(provider.isRecovering()).isTrue();
         }
         FakeRedisCluster future = new FakeRedisCluster();
         try (var provider = provider(future, "future")) {
             provider.getMachineId();
             assertThatThrownBy(() -> provider.issue(() -> 42,
                     ignored -> future.slot(provider.slotKey(0)).upper() + 1)).isInstanceOf(CommonException.class);
-            assertThatThrownBy(provider::assertIssuanceAvailable).isInstanceOf(CommonException.class);
+            assertThat(provider.isRecovering()).isTrue();
         }
     }
 
@@ -313,26 +363,14 @@ class RedisMachineIdProviderTest {
     }
 
     @Test
-    void redisTransportFailureOnAcquireWrapsInCommonExceptionAndRenewalFailureIsTerminal() {
+    void redisTransportFailureOnInitialAcquireWrapsInCommonExceptionAndMarksTerminated() {
         FakeRedisCluster redis = new FakeRedisCluster();
         redis.fail = true;
         try (var provider = provider(redis, "acquire")) {
             assertThatThrownBy(provider::getMachineId).isInstanceOf(CommonException.class)
                     .hasMessageContaining("Failed to allocate Snowflake machine-id from Redis")
                     .hasCauseInstanceOf(RedisException.class);
-        }
-        FakeRedisCluster renewal = new FakeRedisCluster();
-        try (var provider = provider(renewal, "renewal")) {
-            assertThat(provider.isLeaseTerminated()).isFalse();
-            provider.getMachineId();
-            assertThat(provider.isLeaseTerminated()).isFalse();
-            renewal.fail = true;
-            assertThat(provider.renewOnce()).isEqualTo(-1);
             assertThat(provider.isLeaseTerminated()).isTrue();
-            renewal.fail = false;
-            assertThat(provider.renewOnce()).isEqualTo(-1);
-            assertThat(provider.isLeaseTerminated()).isTrue();
-            assertThatThrownBy(provider::assertIssuanceAvailable).isInstanceOf(CommonException.class);
         }
     }
 
@@ -361,11 +399,11 @@ class RedisMachineIdProviderTest {
     }
 
     private static RedisMachineIdProvider provider(FakeRedisCluster redis, String env, String app, String owner) {
-        return new RedisMachineIdProvider(redis.client(), env, app, LEASE, RENEW, owner,
+        return new RedisMachineIdProvider(redis.client(), env, app, LEASE, RENEW, GRACE, RECOVER, owner,
                 () -> redis.nanoNanos, () -> redis.wallMillis);
     }
 
-    /** Models replies and local timing only; the independent Cluster IT executes the actual Lua. */
+    /** Models the updated Lua semantics (auto-rebind authority, lowest-slot scan, expired-active reclamation). */
     static final class FakeRedisCluster {
         private final Map<String, String> values = new HashMap<>();
         private String runId = "a".repeat(40) + ":1";
@@ -401,7 +439,9 @@ class RedisMachineIdProviderTest {
             if (cursor == null) { return release ? -2L : List.of(-2L); }
             String[] parts = cursor.split("\\|");
             if (parts.length != 3 || !parts[0].equals("V1")) { return release ? -4L : List.of(-4L); }
-            if (!parts[1].equals(runId)) { return release ? -3L : List.of(-3L); }
+            int pos = Integer.parseInt(parts[2]);
+            boolean authorityChanged = !parts[1].equals(runId);
+
             if (script.contains("common-id:machine-lease:acquire")) {
                 lastAcquisitionKeys = keys.stream().map(Object::toString).toList();
                 if (keys.size() != 1025) { return List.of(-2L); }
@@ -409,20 +449,26 @@ class RedisMachineIdProviderTest {
                     if (!values.containsKey(keys.get(i).toString())) { return List.of(-2L); }
                     if (slot(keys.get(i).toString()) == null) { return List.of(-4L); }
                 }
-                int start = Integer.parseInt(parts[2]);
+                String owner = args[0].toString();
                 long lease = Long.parseLong(args[1].toString());
-                for (int i = 0; i < 1024; i++) {
-                    int candidate = (start + i) % 1024;
-                    String key = keys.get(candidate + 1).toString();
-                    SlotRecordVO slot = slot(key);
-                    if (!slot.state().equals("A") && nowMillis > slot.upper()) {
-                        long lower = slot.state().equals("F") ? 0 : slot.upper() + 1;
-                        long upper = nowMillis + lease;
-                        values.put(key, "A|" + args[0] + "|" + upper + "|" + lower + "|" + upper);
-                        values.put(cursorKey, "V1|" + runId + "|" + ((candidate + 1) % 1024));
-                        var reply = List.of(1L, (long) candidate, nowMillis, upper, lower, upper, runId);
+                long grace = args.length > 2 && args[2] != null && !args[2].toString().isEmpty()
+                        ? Long.parseLong(args[2].toString()) : 5000L;
+                int preferred = args.length > 3 && args[3] != null && !args[3].toString().isEmpty()
+                        ? Integer.parseInt(args[3].toString()) : -1;
+
+                if (preferred >= 0) {
+                    List<Object> claimed = tryClaim(cursorKey, keys, preferred, owner, lease, grace);
+                    if (claimed != null) {
                         afterAcquire.run();
-                        return reply;
+                        return claimed;
+                    }
+                }
+                for (int candidate = 0; candidate < 1024; candidate++) {
+                    if (candidate == preferred) { continue; }
+                    List<Object> claimed = tryClaim(cursorKey, keys, candidate, owner, lease, grace);
+                    if (claimed != null) {
+                        afterAcquire.run();
+                        return claimed;
                     }
                 }
                 return List.of(0L);
@@ -431,13 +477,15 @@ class RedisMachineIdProviderTest {
             SlotRecordVO slot = slot(key);
             if (script.contains("common-id:machine-lease:renew")) {
                 lastRenewKeys = keys.stream().map(Object::toString).toList();
-                if (!runId.equals(args[2])) { return List.of(-3L); }
                 if (slot == null) { return List.of(-2L); }
                 if (!slot.state().equals("A") || !slot.owner().equals(args[0]) || nowMillis >= slot.expiry()) {
                     return List.of(0L);
                 }
                 long upper = nowMillis + Long.parseLong(args[1].toString());
                 if (upper < slot.upper() || nowMillis < slot.floor()) { return List.of(-5L); }
+                if (authorityChanged) {
+                    values.put(cursorKey, "V1|" + runId + "|" + pos);
+                }
                 values.put(key, "A|" + args[0] + "|" + upper + "|" + slot.floor() + "|" + upper);
                 var reply = List.of(1L, Long.parseLong(args[3].toString()), nowMillis, upper, slot.floor(), upper, runId);
                 afterRenew.run();
@@ -446,15 +494,48 @@ class RedisMachineIdProviderTest {
             if (release) {
                 lastReleaseKeys = keys.stream().map(Object::toString).toList();
                 beforeRelease.run();
-                if (!runId.equals(args[1])) { return -3L; }
                 if (slot == null) { return -2L; }
                 if (slot.state().equals("A") && slot.owner().equals(args[0])) {
-                    values.put(key, "R|" + slot.upper());
+                    long hint = args.length > 2 && args[2] != null && !args[2].toString().isEmpty()
+                            ? Long.parseLong(args[2].toString()) : 0L;
+                    long safe = Math.max(slot.floor(), nowMillis + 2000L);
+                    if (hint > 0) {
+                        safe = Math.max(safe, hint + 1000L);
+                    }
+                    long releasedUpper = Math.min(slot.upper(), safe);
+                    if (authorityChanged) {
+                        values.put(cursorKey, "V1|" + runId + "|" + pos);
+                    }
+                    values.put(key, "R|" + releasedUpper);
                     return 1L;
                 }
                 return 0L;
             }
             throw new AssertionError("Unexpected Lua action");
+        }
+
+        private List<Object> tryClaim(String cursorKey, List<Object> keys, int candidate,
+                                      String owner, long lease, long grace) {
+            String key = keys.get(candidate + 1).toString();
+            SlotRecordVO slot = slot(key);
+            if (slot.state().equals("A") && slot.owner().equals(owner)
+                    && nowMillis < slot.upper() && nowMillis >= slot.floor() && nowMillis + lease >= slot.upper()) {
+                long newUpper = nowMillis + lease;
+                values.put(key, "A|" + owner + "|" + newUpper + "|" + slot.floor() + "|" + newUpper);
+                values.put(cursorKey, "V1|" + runId + "|" + ((candidate + 1) % 1024));
+                return List.of(1L, (long) candidate, nowMillis, newUpper, slot.floor(), newUpper, runId);
+            }
+            boolean reclaimable = slot.state().equals("F")
+                    || (slot.state().equals("R") && nowMillis > slot.upper())
+                    || (slot.state().equals("A") && nowMillis > slot.upper() + grace);
+            if (reclaimable) {
+                long lower = slot.state().equals("F") ? 0 : slot.upper() + 1;
+                long newUpper = nowMillis + lease;
+                values.put(key, "A|" + owner + "|" + newUpper + "|" + lower + "|" + newUpper);
+                values.put(cursorKey, "V1|" + runId + "|" + ((candidate + 1) % 1024));
+                return List.of(1L, (long) candidate, nowMillis, newUpper, lower, newUpper, runId);
+            }
+            return null;
         }
 
         private void provision(String env, String app) {
@@ -493,7 +574,6 @@ class RedisMachineIdProviderTest {
             wallMillis += duration.toMillis();
             nanoNanos += duration.toNanos();
         }
-        private int cursor(String key) { return Integer.parseInt(values.get(key).split("\\|")[2]); }
         private String cursorKey() { return "egon:cola:id:{prod:order-service}:cursor"; }
         private String slotKey(int slot) { return "egon:cola:id:{prod:order-service}:slot:" + slot; }
         private record SlotRecordVO(String state, String owner, long expiry, long floor, long upper) { }
