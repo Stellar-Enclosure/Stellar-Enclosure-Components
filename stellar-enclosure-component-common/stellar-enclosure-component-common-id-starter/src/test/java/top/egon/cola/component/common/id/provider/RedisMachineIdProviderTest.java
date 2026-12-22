@@ -323,9 +323,15 @@ class RedisMachineIdProviderTest {
         }
         FakeRedisCluster renewal = new FakeRedisCluster();
         try (var provider = provider(renewal, "renewal")) {
+            assertThat(provider.isLeaseTerminated()).isFalse();
             provider.getMachineId();
+            assertThat(provider.isLeaseTerminated()).isFalse();
             renewal.fail = true;
             assertThat(provider.renewOnce()).isEqualTo(-1);
+            assertThat(provider.isLeaseTerminated()).isTrue();
+            renewal.fail = false;
+            assertThat(provider.renewOnce()).isEqualTo(-1);
+            assertThat(provider.isLeaseTerminated()).isTrue();
             assertThatThrownBy(provider::assertIssuanceAvailable).isInstanceOf(CommonException.class);
         }
     }

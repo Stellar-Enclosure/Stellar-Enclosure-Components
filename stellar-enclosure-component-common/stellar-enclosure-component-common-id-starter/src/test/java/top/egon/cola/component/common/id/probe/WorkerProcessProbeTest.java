@@ -124,6 +124,34 @@ class WorkerProcessProbeTest {
         assertThat(run(script, "liveness")).isNotZero();
     }
 
+    @Test
+    void onlyPermanentLeaseLossStopsAnOtherwiseLiveWorkerEvenWhenReadinessIsRefusing() throws Exception {
+        Path proc = Files.createDirectory(directory.resolve("proc"));
+        long pid = ProcessHandle.current().pid();
+        Path process = Files.createDirectory(proc.resolve(Long.toString(pid)));
+        Path state = directory.resolve("state");
+        Path script = isolatedScript(proc, state);
+        Files.writeString(proc.resolve("uptime"), "600.99 0.00\n");
+        Files.writeString(process.resolve("stat"), stat(pid, 123));
+        var availability = mock(ApplicationAvailability.class);
+        when(availability.getLivenessState()).thenReturn(LivenessState.CORRECT);
+        when(availability.getReadinessState()).thenReturn(ReadinessState.ACCEPTING_TRAFFIC);
+        var terminal = new AtomicBoolean();
+        var probe = new WorkerProcessProbe(availability, () -> {
+            throw new IllegalStateException("issuance unavailable");
+        }, () -> true, terminal::get, proc, state);
+        probe.publish();
+        assertThat(run(script, "readiness")).isNotZero();
+        assertThat(run(script, "liveness")).isZero();
+        terminal.set(true);
+        probe.publish();
+        assertThat(run(script, "readiness")).isNotZero();
+        assertThat(run(script, "liveness")).isNotZero();
+        when(availability.getReadinessState()).thenReturn(ReadinessState.REFUSING_TRAFFIC);
+        probe.publish();
+        assertThat(run(script, "liveness")).isNotZero();
+    }
+
     private Path isolatedScript(Path proc, Path state) throws IOException {
         try (var script = Objects.requireNonNull(getClass().getResourceAsStream("/META-INF/stellar/worker-probe"))) {
             String source = new String(script.readAllBytes(), StandardCharsets.UTF_8)

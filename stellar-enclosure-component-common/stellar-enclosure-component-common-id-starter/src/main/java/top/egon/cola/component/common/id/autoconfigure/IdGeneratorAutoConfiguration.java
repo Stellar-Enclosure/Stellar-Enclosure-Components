@@ -117,6 +117,11 @@ public class IdGeneratorAutoConfiguration implements DisposableBean {
         }
     }
 
+    /** True only when a managed lease can no longer be renewed by this process. */
+    public boolean isRedisLeaseTerminated() {
+        return issuanceProvider instanceof RedisMachineIdProvider provider && provider.isLeaseTerminated();
+    }
+
     /** Checks the starter-owned Redis lease without generating an ID or contacting Redis. */
     public void assertRedisLeaseAvailable() {
         if (!(issuanceProvider instanceof RedisMachineIdProvider provider)) {

@@ -5,6 +5,7 @@ import org.springframework.boot.availability.ApplicationAvailability;
 import org.springframework.boot.availability.LivenessState;
 import org.springframework.boot.availability.ReadinessState;
 import org.springframework.context.SmartLifecycle;
+import top.egon.cola.component.common.id.autoconfigure.IdGeneratorAutoConfiguration;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -27,10 +28,19 @@ public final class WorkerProcessProbe implements SmartLifecycle {
     private final ApplicationAvailability availability;
     private final Runnable checkLease;
     private final BooleanSupplier roleReady;
+    private final BooleanSupplier leaseTerminated;
     private final Path proc;
     private final Path state;
     private final long pid = ProcessHandle.current().pid();
     private volatile ScheduledExecutorService heartbeat;
+
+    /** A permanent loss requires a new process. Temporary readiness failures never trigger this path. */
+    public static WorkerProcessProbe forManagedLease(ApplicationAvailability availability,
+                                                     IdGeneratorAutoConfiguration authority,
+                                                     BooleanSupplier roleReady) {
+        return new WorkerProcessProbe(availability, authority::assertRedisLeaseAvailable, roleReady,
+                authority::isRedisLeaseTerminated, Path.of("/proc"), Path.of("/var/run/stellar/probe/state"));
+    }
 
     public WorkerProcessProbe(ApplicationAvailability availability, Runnable checkLease, BooleanSupplier roleReady) {
         this(availability, checkLease, roleReady, Path.of("/proc"), Path.of("/var/run/stellar/probe/state"));
@@ -38,6 +48,12 @@ public final class WorkerProcessProbe implements SmartLifecycle {
 
     WorkerProcessProbe(ApplicationAvailability availability, Runnable checkLease, BooleanSupplier roleReady,
                        Path proc, Path state) {
+        this(availability, checkLease, roleReady, () -> false, proc, state);
+    }
+
+    WorkerProcessProbe(ApplicationAvailability availability, Runnable checkLease, BooleanSupplier roleReady,
+                       BooleanSupplier leaseTerminated, Path proc, Path state) {
+        this.leaseTerminated = Objects.requireNonNull(leaseTerminated);
         this.availability = Objects.requireNonNull(availability);
         this.checkLease = Objects.requireNonNull(checkLease);
         this.roleReady = Objects.requireNonNull(roleReady);
@@ -70,6 +86,11 @@ public final class WorkerProcessProbe implements SmartLifecycle {
         }
     }
 
+    /** Local process liveness, evaluated independently of the worker role and external readiness. */
+    public boolean isLive() {
+        return availability.getLivenessState() == LivenessState.CORRECT && !leaseTerminated.getAsBoolean();
+    }
+
     void publish() throws IOException {
         String uptime = Files.readString(proc.resolve("uptime"));
         long sample = Long.parseLong(uptime.substring(0, uptime.indexOf('.')));
@@ -80,7 +101,7 @@ public final class WorkerProcessProbe implements SmartLifecycle {
         }
         long startTick = Long.parseLong(procStat.substring(commEnd + 2).strip().split(" +")[19]);
 
-        boolean live = availability.getLivenessState() == LivenessState.CORRECT;
+        boolean live = isLive();
         boolean ready = live && availability.getReadinessState() == ReadinessState.ACCEPTING_TRAFFIC
                 && authorityReady();
         String snapshot = String.format(Locale.ROOT, "v1 %d %d %d %d %d\n",

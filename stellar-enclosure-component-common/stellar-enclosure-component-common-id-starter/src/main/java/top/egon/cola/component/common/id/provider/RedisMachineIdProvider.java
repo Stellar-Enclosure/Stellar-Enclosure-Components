@@ -183,7 +183,7 @@ public final class RedisMachineIdProvider implements MachineIdProvider, AutoClos
     private final LongSupplier nanoClock;
     private final LongSupplier wallClock;
     private final ReentrantReadWriteLock issuanceLock = new ReentrantReadWriteLock(true);
-    private LeaseStateEnum state = LeaseStateEnum.NEW;
+    private volatile LeaseStateEnum state = LeaseStateEnum.NEW;
     private Long allocatedMachineId;
     private LeaseReplyVO confirmed;
     private long localDeadlineNanos;
@@ -261,6 +261,11 @@ public final class RedisMachineIdProvider implements MachineIdProvider, AutoClos
         } finally {
             issuanceLock.writeLock().unlock();
         }
+    }
+
+    /** Local, irreversible loss of this provider's issuance authority. Never probes or reacquires Redis. */
+    public boolean isLeaseTerminated() {
+        return state == LeaseStateEnum.TERMINAL;
     }
 
     @Override

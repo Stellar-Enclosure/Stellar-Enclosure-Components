@@ -12,6 +12,7 @@
     </parent>
 
     <artifactId>stellar-enclosure-component-common-id-starter</artifactId>
+    <version>0.0.2</version>
     <packaging>jar</packaging>
     <name>stellar-enclosure-component-common-id-starter</name>
     <description>Snowflake ID generation and Spring Boot auto-configuration for Stellar Enclosure.</description>
@@ -19,6 +20,18 @@
     <properties>
         <jmh.version>1.37</jmh.version>
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>top.egon</groupId>
+                <artifactId>stellar-enclosure-components-bom</artifactId>
+                <version>${project.parent.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
@@ -37,7 +50,7 @@
         <dependency>
             <groupId>top.egon</groupId>
             <artifactId>stellar-enclosure-component-common-core</artifactId>
-            <version>${project.version}</version>
+            <version>${project.parent.version}</version>
         </dependency>
         <dependency>
             <groupId>org.redisson</groupId>
