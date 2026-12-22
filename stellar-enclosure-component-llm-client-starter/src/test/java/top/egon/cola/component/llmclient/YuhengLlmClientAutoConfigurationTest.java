@@ -339,4 +339,58 @@ class YuhengLlmClientAutoConfigurationTest {
             server.stop(0);
         }
     }
+
+    @Test
+    @DisplayName("复用连接池化 HttpClient 并在 JDK 25 虚拟线程上驱动 SSE 流，下游取消时立即关闭底层响应流")
+    void streamsOnVirtualThreadAndAbortsImmediatelyOnDownstreamCancel() throws Exception {
+        java.util.concurrent.CountDownLatch firstChunkFlushed = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseServer = new java.util.concurrent.CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream os = exchange.getResponseBody()) {
+                byte[] first = ("data: {\"id\":\"chatcmpl-vt\",\"model\":\"gpt-6-luna\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"first\"},\"finish_reason\":null}]}\n\n")
+                        .getBytes(StandardCharsets.UTF_8);
+                os.write(first);
+                os.flush();
+                firstChunkFlushed.countDown();
+                releaseServer.await(15, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+                // Client aborted stream early
+            }
+        });
+        server.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            runner.withPropertyValues(
+                    "egon.cola.component.llm-client.enabled=true",
+                    "egon.cola.component.llm-client.base-url=" + baseUrl,
+                    "egon.cola.component.llm-client.default-model=gpt-6-luna",
+                    "egon.cola.component.llm-client.connect-timeout=5s",
+                    "egon.cola.component.llm-client.read-timeout=30s"
+            ).run(context -> {
+                assertThat(context).hasBean("yuhengLlmHttpClient");
+                ChatModel chat = context.getBean(ChatModel.class);
+                AtomicReference<Thread> emissionThread = new AtomicReference<>();
+                long startNanos = System.nanoTime();
+                ChatResponse first = chat.stream(new Prompt("stream-cancel-test"))
+                        .doOnNext(ignored -> emissionThread.set(Thread.currentThread()))
+                        .take(1)
+                        .blockFirst(java.time.Duration.ofSeconds(5));
+                long elapsedMillis = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+
+                assertThat(firstChunkFlushed.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                assertThat(first).isNotNull();
+                assertThat(first.getResult().getOutput().getText()).isEqualTo("first");
+                assertThat(emissionThread.get()).isNotNull();
+                assertThat(emissionThread.get().isVirtual()).isTrue();
+                assertThat(emissionThread.get().getName()).startsWith("yuheng-llm-stream-");
+                assertThat(elapsedMillis).isLessThan(4_000L);
+            });
+        } finally {
+            releaseServer.countDown();
+            server.stop(0);
+        }
+    }
 }

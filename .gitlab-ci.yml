@@ -5,5 +5,5 @@ include:
 
 variables:
   STELLAR_CI_TEMPLATE_REF: "f95f1f061533c749cf7e999ceb69706c73877821"
-  STELLAR_MAVEN_MODULES: ":stellar-enclosure-component-common-id-starter"
+  STELLAR_MAVEN_MODULES: ":stellar-enclosure-component-llm-client-starter"
   STELLAR_MAVEN_SKIP_TESTS: "false"

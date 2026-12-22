@@ -1,6 +1,7 @@
 package top.egon.cola.component.llmclient.properties;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -8,6 +9,7 @@ import lombok.experimental.Accessors;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -51,4 +53,16 @@ public class YuhengLlmClientProperties {
      * 下启用 function tools 要求为 {@code none}）；留空时不附带该字段。
      */
     private String toolCallReasoningEffort = "none";
+
+    /**
+     * 连接玉衡大模型网关的 TCP/TLS 建连超时（默认 10s）。
+     */
+    @NotNull
+    private Duration connectTimeout = Duration.ofSeconds(10);
+
+    /**
+     * 单次调用与流式首包读取超时（默认 120s，与网关总预算对齐）。
+     */
+    @NotNull
+    private Duration readTimeout = Duration.ofSeconds(120);
 }

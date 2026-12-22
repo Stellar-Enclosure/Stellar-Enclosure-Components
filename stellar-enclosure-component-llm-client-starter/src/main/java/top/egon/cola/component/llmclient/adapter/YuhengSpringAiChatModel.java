@@ -29,6 +29,7 @@ import reactor.core.publisher.Flux;
 import top.egon.cola.component.llmclient.properties.YuhengLlmClientProperties;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URI;
@@ -40,6 +41,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 中文说明：{@code YuhengSpringAiChatModel} 将 Spring AI {@link ChatModel} 统一适配至玉衡大模型网关 {@code /v1/chat/completions}，
@@ -51,6 +55,8 @@ import java.util.Map;
 public class YuhengSpringAiChatModel implements ChatModel {
 
     private static final String COMPLETIONS_PATH = "/v1/chat/completions";
+    private static final ThreadFactory STREAM_VIRTUAL_THREADS =
+            Thread.ofVirtual().name("yuheng-llm-stream-", 0).factory();
 
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
@@ -81,49 +87,93 @@ public class YuhengSpringAiChatModel implements ChatModel {
     @Override
     public Flux<ChatResponse> stream(Prompt prompt) {
         ObjectNode body = buildRequestBody(prompt, true);
+        String payload = body.toString();
         return Flux.create(sink -> {
-            try {
-                restClient.post()
-                        .uri(COMPLETIONS_PATH)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .accept(MediaType.TEXT_EVENT_STREAM)
-                        .body(body.toString())
-                        .exchange((req, res) -> {
-                            if (res.getStatusCode().isError()) {
-                                sink.error(new IllegalStateException(
-                                        "Yuheng LLM stream failed status=" + res.getStatusCode().value()));
+            AtomicBoolean cancelled = new AtomicBoolean(false);
+            AtomicReference<InputStream> activeStream = new AtomicReference<>();
+            AtomicReference<Thread> workerRef = new AtomicReference<>();
+            sink.onDispose(() -> {
+                cancelled.set(true);
+                closeQuietly(activeStream.getAndSet(null));
+                Thread worker = workerRef.get();
+                if (worker != null) {
+                    worker.interrupt();
+                }
+            });
+            Thread worker = STREAM_VIRTUAL_THREADS.newThread(() -> {
+                try {
+                    restClient.post()
+                            .uri(COMPLETIONS_PATH)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .accept(MediaType.TEXT_EVENT_STREAM)
+                            .body(payload)
+                            .exchange((req, res) -> {
+                                if (cancelled.get() || sink.isCancelled()) {
+                                    return null;
+                                }
+                                if (res.getStatusCode().isError()) {
+                                    sink.error(new IllegalStateException(
+                                            "Yuheng LLM stream failed status=" + res.getStatusCode().value()));
+                                    return null;
+                                }
+                                StreamToolAccumulator toolAccumulator = new StreamToolAccumulator();
+                                try (InputStream is = res.getBody()) {
+                                    activeStream.set(is);
+                                    if (cancelled.get() || sink.isCancelled()) {
+                                        closeQuietly(is);
+                                        return null;
+                                    }
+                                    try (BufferedReader reader = new BufferedReader(
+                                            new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                                        String line;
+                                        while (!cancelled.get() && !sink.isCancelled()
+                                                && (line = reader.readLine()) != null) {
+                                            if (!line.startsWith("data:")) {
+                                                continue;
+                                            }
+                                            String data = line.substring(5).trim();
+                                            if (data.isEmpty() || "[DONE]".equals(data)) {
+                                                continue;
+                                            }
+                                            ChatResponse chunk = parseStreamChunk(data, toolAccumulator);
+                                            if (chunk != null && !cancelled.get() && !sink.isCancelled()) {
+                                                sink.next(chunk);
+                                            }
+                                        }
+                                        if (!cancelled.get() && !sink.isCancelled()) {
+                                            ChatResponse flushedTools = toolAccumulator.flushIfPending();
+                                            if (flushedTools != null) {
+                                                sink.next(flushedTools);
+                                            }
+                                            sink.complete();
+                                        }
+                                    }
+                                } finally {
+                                    activeStream.set(null);
+                                }
                                 return null;
-                            }
-                            StreamToolAccumulator toolAccumulator = new StreamToolAccumulator();
-                            try (InputStream is = res.getBody();
-                                 BufferedReader reader = new BufferedReader(
-                                         new InputStreamReader(is, StandardCharsets.UTF_8))) {
-                                String line;
-                                while ((line = reader.readLine()) != null) {
-                                    if (!line.startsWith("data:")) {
-                                        continue;
-                                    }
-                                    String data = line.substring(5).trim();
-                                    if (data.isEmpty() || "[DONE]".equals(data)) {
-                                        continue;
-                                    }
-                                    ChatResponse chunk = parseStreamChunk(data, toolAccumulator);
-                                    if (chunk != null) {
-                                        sink.next(chunk);
-                                    }
-                                }
-                                ChatResponse flushedTools = toolAccumulator.flushIfPending();
-                                if (flushedTools != null) {
-                                    sink.next(flushedTools);
-                                }
-                                sink.complete();
-                            }
-                            return null;
-                        });
-            } catch (Exception ex) {
-                sink.error(ex);
+                            });
+                } catch (Exception ex) {
+                    if (!cancelled.get() && !sink.isCancelled()) {
+                        sink.error(ex);
+                    }
+                }
+            });
+            workerRef.set(worker);
+            if (!cancelled.get() && !sink.isCancelled()) {
+                worker.start();
             }
         });
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        if (stream == null) {
+            return;
+        }
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+        }
     }
 
     @Override
